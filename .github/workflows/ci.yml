@@ -130,7 +130,7 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
       - name: Validate Flutter toolchain
-        run: bash scripts/resolve-flutter.sh
+        run: bash scripts/resolve-flutter.sh --android-ndk
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
       - name: Build APK
@@ -190,7 +190,7 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
       - name: Validate Flutter toolchain
-        run: bash scripts/resolve-flutter.sh
+        run: bash scripts/resolve-flutter.sh --android-ndk
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
       - name: Build production-like unsigned AAB
@@ -430,7 +430,7 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
       - name: Validate Flutter toolchain
-        run: bash scripts/resolve-flutter.sh
+        run: bash scripts/resolve-flutter.sh --android-ndk
       - name: Resolve dependencies
         run: flutter pub get --enforce-lockfile
       - name: Enable runner access to KVM

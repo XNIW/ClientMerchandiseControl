@@ -728,10 +728,9 @@ void main() {
                 alignment: 0.5,
               );
               await tester.pumpAndSettle();
+              final productScroll = Scrollable.of(tester.element(fulfillment));
               final viewport = tester.getRect(
-                find.byWidget(
-                  Scrollable.of(tester.element(fulfillment)).widget,
-                ),
+                find.byWidget(productScroll.widget),
               );
               final badges = tester.getRect(fulfillment);
               expect(viewport.intersect(badges), badges);
@@ -747,9 +746,13 @@ void main() {
               final add = find.byKey(
                 const ValueKey('add-to-cart-$task054VisualPublication'),
               );
+              final beforeCart = productScroll.position.pixels;
+              await _reveal(tester, increase);
+              expect(productScroll.position.pixels, greaterThan(beforeCart));
               expect(increase.hitTestable(), findsOneWidget);
               await tester.tap(increase);
               await tester.pumpAndSettle();
+              await _reveal(tester, add);
               expect(add.hitTestable(), findsOneWidget);
               expect(tester.widget<FilledButton>(add).onPressed, isNotNull);
               await tester.tap(add);

@@ -73,8 +73,8 @@ class Fixture:
         if action == 'boot':
             self.booted = True
         elif action == 'spawn':
-            assert args == ['xcrun', 'simctl', 'spawn', DEVICE, 'launchctl', 'list'], args
-            return 'private-launchctl-fixture-do-not-publish'
+            assert args == ['xcrun', 'simctl', 'spawn', DEVICE, 'launchctl', 'managerpid'], args
+            return '1\n'
         elif action == 'shutdown':
             self.booted = False
         elif action == 'delete':
@@ -119,7 +119,8 @@ class CanonicalColdTest(unittest.TestCase):
             self.assertEqual(result['cleanup'], 'PASS')
             self.assertEqual(owner['launchMode'], 'headless')
             self.assertEqual(owner['readinessMethod'], M.IOS.OWNED_DESCRIPTOR)
-            self.assertEqual(owner['readinessAttestation']['kind'], 'owned-descriptor-launchd.v2')
+            self.assertEqual(owner['readinessAttestation']['kind'], 'owned-descriptor-launchd.v3')
+            self.assertEqual(owner['readinessAttestation']['bootstrapManagerPid'], 1)
             commands = [args for args, _ in fixture.calls]
             inventory = ['xcrun', 'simctl', 'list', 'runtimes', '--json']
             self.assertEqual(commands.count(inventory), 1)

@@ -22,7 +22,8 @@ PREFIX = 'CMC-Task054-Owned-'
 OWNER_CONTEXT = ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_JOB', 'GITHUB_SHA')
 OWNED_ENVIRONMENT = 'owned-launchd-environment'
 OWNED_DESCRIPTOR = 'owned-descriptor-launchd'
-DESCRIPTOR_KIND = 'owned-descriptor-launchd.v2'
+LEGACY_DESCRIPTOR_KIND = 'owned-descriptor-launchd.v2'
+DESCRIPTOR_KIND = 'owned-descriptor-launchd.v3'
 OWNED_DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
 READINESS_BUDGET = 30
 READINESS_KIND = 'owned-launchd-environment.v1'
@@ -172,17 +173,27 @@ def validate_descriptor_readback(observation, record):
             raise Failure(2, 'descriptor non coincide con ownership/runtime/type')
 
 
-def descriptor_attestation(before, after):
-    return {
-        'kind': DESCRIPTOR_KIND, 'bootstatusExitCode': 0,
+def valid_bootstrap_manager_pid(pid):
+    return type(pid) is int and 0 < pid <= 2**31 - 1
+
+
+def descriptor_attestation(before, after, bootstrap_manager_pid=None):
+    legacy = bootstrap_manager_pid is None
+    attestation = {
+        'kind': LEGACY_DESCRIPTOR_KIND if legacy else DESCRIPTOR_KIND,
+        'bootstatusExitCode': 0,
         'udidMatches': True, 'nameMatches': True, 'runtimeMatches': True,
         'deviceTypeMatches': True, 'descriptorReadbacksQualified': True,
         'descriptorBeforeSha256': before['fileSha256'],
         'descriptorAfterSha256': after['fileSha256'],
-        'spawnExecutable': 'launchctl', 'spawnArguments': ['list'], 'spawnStandalone': False,
+        'spawnExecutable': 'launchctl',
+        'spawnArguments': ['list' if legacy else 'managerpid'], 'spawnStandalone': False,
         'spawnExitCode': 0, 'commandBudgetSeconds': READINESS_BUDGET,
         'globalPostBootInventory': 'NOT_RUN',
     }
+    if not legacy:
+        attestation['bootstrapManagerPid'] = bootstrap_manager_pid
+    return attestation
 
 
 def process_diagnostic(operation, error=None, **metadata):
@@ -469,11 +480,17 @@ class IosOwnedRunner:
         before = owned_descriptor_observation(record)
         validate_descriptor_readback(before, record)
         # Nome senza slash: simctl cerca il PATH del device, non il root host.
-        # Spawn normale conserva il requisito launchd/Booted; output della
-        # sola list non viene pubblicato. Lo stato del plist non è readiness.
-        self.command(['xcrun', 'simctl', 'spawn', record['device'], 'launchctl', 'list'],
-                     remaining_budget(), capture=True)
+        # Spawn normale conserva il requisito launchd/Booted. Il PID è del
+        # bootstrap interno al device, mai del processo host.
+        manager_pid_text = self.command(
+            ['xcrun', 'simctl', 'spawn', record['device'], 'launchctl', 'managerpid'],
+            remaining_budget(), capture=True).strip()
         remaining_budget()
+        if not re.fullmatch(r'[1-9][0-9]{0,9}', manager_pid_text):
+            raise Failure(2, 'PID bootstrap launchd non valido')
+        manager_pid = int(manager_pid_text)
+        if not valid_bootstrap_manager_pid(manager_pid):
+            raise Failure(2, 'PID bootstrap launchd non valido')
         after = owned_descriptor_observation(record)
         validate_descriptor_readback(after, record)
         remaining_budget()
@@ -485,7 +502,7 @@ class IosOwnedRunner:
                 self.process_cleanup_failed):
             raise Failure(2, 'identità/context descriptor cambiati durante readiness')
         record['descriptorReadback'] = {'before': before, 'after': after}
-        record['readinessAttestation'] = descriptor_attestation(before, after)
+        record['readinessAttestation'] = descriptor_attestation(before, after, manager_pid)
         record['ready'] = was_ready
         self.observed_device_state = 'Booted'
         self.persist()
@@ -636,9 +653,16 @@ class IosOwnedRunner:
                 raise Failure(2, 'receipt descriptor readiness non attestata')
             validate_descriptor_readback(readback['before'], record)
             validate_descriptor_readback(readback['after'], record)
-            expected = descriptor_attestation(readback['before'], readback['after'])
             actual = record.get('readinessAttestation')
-            if (not isinstance(actual, dict) or actual != expected or
+            if not isinstance(actual, dict):
+                raise Failure(2, 'receipt descriptor attestazione invalida')
+            manager_pid = None
+            if actual.get('kind') != LEGACY_DESCRIPTOR_KIND:
+                manager_pid = actual.get('bootstrapManagerPid')
+                if not valid_bootstrap_manager_pid(manager_pid):
+                    raise Failure(2, 'receipt descriptor PID bootstrap non valido')
+            expected = descriptor_attestation(readback['before'], readback['after'], manager_pid)
+            if (actual != expected or
                     any(type(actual.get(key)) is not type(value) for key, value in expected.items())):
                 raise Failure(2, 'receipt descriptor attestazione invalida')
         self.record = record

@@ -39,7 +39,7 @@ class DescriptorFixture(BASE.Fixture):
         self.spawn_callback = None
         self.cold_after_bootstatus = False
         self.observations = 0
-        self.spawn_output = ''
+        self.spawn_output = '1\n'
 
     def write_descriptor(self, runner, atomic=False):
         payload = {'UDID': BASE.DEVICE, 'name': runner.record['name'],
@@ -60,8 +60,8 @@ class DescriptorFixture(BASE.Fixture):
                 # Causa reale GCR38314239143 preservata: path assoluto host,
                 # dyld macOS incompatibile con librerie iOS-simulator.
                 raise M.Failure(124, 'dyld host true incompatibile con runtime simulatore')
-            if arguments != ['xcrun', 'simctl', 'spawn', BASE.DEVICE, 'launchctl', 'list']:
-                raise AssertionError('Spawn fuori dal solo UUID/launchctl list proprio.')
+            if arguments != ['xcrun', 'simctl', 'spawn', BASE.DEVICE, 'launchctl', 'managerpid']:
+                raise AssertionError('Spawn fuori dal solo UUID/launchctl managerpid proprio.')
             if not self.booted:
                 raise M.Failure(1, 'spawn normale richiede Booted')
             if self.spawn_failure:
@@ -211,6 +211,15 @@ class OwnedDescriptorLaunchdTest(unittest.TestCase):
                 self.assertEqual(fixture.observations, 1)
                 self.assert_not_ready(fixture)
 
+    def test_spawn_requires_a_positive_bootstrap_manager_pid(self):
+        for output in ('', '0\n', '-1\n', '1\n2\n', 'not-a-pid\n', '2147483648\n'):
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as directory:
+                fixture = DescriptorFixture(directory)
+                fixture.spawn_output = output
+                self.assertEqual(fixture.execute(), 2)
+                self.assertEqual(len(fixture.spawns()), 1)
+                self.assert_not_ready(fixture)
+
     def test_total_budget_includes_descriptor_and_does_not_reset_for_spawn(self):
         for clock, expected_spawns in (([100, 100, 131], 0), ([100, 100, 110, 131], 1)):
             with self.subTest(clock=clock), tempfile.TemporaryDirectory() as directory:
@@ -244,7 +253,7 @@ class OwnedDescriptorLaunchdTest(unittest.TestCase):
             self.assert_not_ready(fixture, cleanup='NOT_RUN')
 
     def test_receipt_wrong_kind_missing_or_altered_readback_fails_load(self):
-        for mutation in ('kind', 'readback', 'field', 'boolean', 'bytes'):
+        for mutation in ('kind', 'readback', 'field', 'boolean', 'bytes', 'pid', 'pid-type'):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
                 fixture = DescriptorFixture(directory)
                 self.assertEqual(fixture.execute(), 0)
@@ -257,8 +266,12 @@ class OwnedDescriptorLaunchdTest(unittest.TestCase):
                     saved['descriptorReadback']['before']['fields']['name']['value'] = 'foreign'
                 elif mutation == 'boolean':
                     saved['readinessAttestation']['spawnStandalone'] = 0
-                else:
+                elif mutation == 'bytes':
                     saved['descriptorReadback']['before']['fileBytes'] = True
+                elif mutation == 'pid':
+                    saved['readinessAttestation']['bootstrapManagerPid'] = 0
+                else:
+                    saved['readinessAttestation']['bootstrapManagerPid'] = True
                 fixture.path.write_text(json.dumps(saved))
                 runner = M.IosOwnedRunner(fixture.path)
                 with patch.dict(os.environ, fixture.owner_environment, clear=True):
@@ -296,7 +309,7 @@ class OwnedDescriptorLaunchdTest(unittest.TestCase):
     def test_old_environment_negative_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = DescriptorFixture(directory)
-            # Questa fixture permette solo launchctl list; la vecchia modalità viene
+            # Questa fixture permette solo launchctl managerpid; la vecchia modalità viene
             # controllata anche dalla suite environment dedicata, immutata.
             actual_command = fixture.command
             def env_command(runner, arguments, timeout, capture=False):
@@ -310,23 +323,41 @@ class OwnedDescriptorLaunchdTest(unittest.TestCase):
             self.assertEqual(fixture.execute(method=M.OWNED_ENVIRONMENT), 2)
             self.assert_not_ready(fixture)
 
-    def test_probe_resolves_device_launchctl_and_discards_output(self):
+    def test_probe_resolves_device_launchctl_and_attests_parsed_pid(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = DescriptorFixture(directory)
-            fixture.spawn_output = 'synthetic-process-data-do-not-publish\n'
+            fixture.spawn_output = ' 257\n'
             self.assertEqual(fixture.execute(), 0)
             saved = fixture.saved()
             proof = saved['readinessAttestation']
-            self.assertEqual(proof['kind'], 'owned-descriptor-launchd.v2')
+            self.assertEqual(proof['kind'], 'owned-descriptor-launchd.v3')
             self.assertEqual(proof['spawnExecutable'], 'launchctl')
-            self.assertEqual(proof['spawnArguments'], ['list'])
+            self.assertEqual(proof['spawnArguments'], ['managerpid'])
             self.assertIs(proof['spawnStandalone'], False)
-            self.assertNotIn(fixture.spawn_output.strip(), json.dumps(saved))
+            self.assertEqual(proof['bootstrapManagerPid'], 257)
             self.assertEqual(fixture.spawns()[0][0],
-                ['xcrun', 'simctl', 'spawn', BASE.DEVICE, 'launchctl', 'list'])
+                ['xcrun', 'simctl', 'spawn', BASE.DEVICE, 'launchctl', 'managerpid'])
 
-    def test_v1_or_altered_executable_arguments_are_not_v2_receipts(self):
-        for altered in ('v1', 'host', 'arguments'):
+    def test_legacy_list_receipt_is_requalified_before_smoke(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = DescriptorFixture(directory)
+            self.assertEqual(fixture.execute(), 0)
+            saved = fixture.saved()
+            proof = saved['readinessAttestation']
+            proof['kind'] = 'owned-descriptor-launchd.v2'
+            proof['spawnArguments'] = ['list']
+            proof.pop('bootstrapManagerPid')
+            fixture.path.write_text(json.dumps(saved))
+            fixture.calls.clear()
+            self.assertEqual(fixture.execute(action='smoke'), 0)
+            spawn = fixture.spawns()[0][0]
+            self.assertEqual(spawn,
+                ['xcrun', 'simctl', 'spawn', BASE.DEVICE, 'launchctl', 'managerpid'])
+            self.assertEqual(fixture.saved()['readinessAttestation']['kind'], M.DESCRIPTOR_KIND)
+            self.assertEqual(fixture.saved()['readinessAttestation']['bootstrapManagerPid'], 1)
+
+    def test_wrong_version_executable_or_arguments_fail_load(self):
+        for altered in ('v1', 'host', 'arguments', 'legacy-with-new-proof'):
             with self.subTest(altered=altered), tempfile.TemporaryDirectory() as directory:
                 fixture = DescriptorFixture(directory)
                 self.assertEqual(fixture.execute(), 0)
@@ -338,6 +369,9 @@ class OwnedDescriptorLaunchdTest(unittest.TestCase):
                     proof.pop('spawnArguments')
                 elif altered == 'host':
                     proof['spawnExecutable'] = '/bin/launchctl'
+                elif altered == 'legacy-with-new-proof':
+                    proof['kind'] = 'owned-descriptor-launchd.v2'
+                    proof['spawnArguments'] = ['list']
                 else:
                     proof['spawnArguments'] = ['getenv', 'SIMULATOR_UDID']
                 fixture.path.write_text(json.dumps(saved))

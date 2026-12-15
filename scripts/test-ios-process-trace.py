@@ -148,7 +148,7 @@ class ReadinessObservationTest(unittest.TestCase):
         return result
 
     def test_ownership_is_exact_and_fails_closed_without_probe(self):
-        args = ['xcrun', 'simctl', 'spawn', self.DEVICE, 'launchctl', 'list']
+        args = ['xcrun', 'simctl', 'spawn', self.DEVICE, 'launchctl', 'managerpid']
         with patch.dict(os.environ, self.CONTEXT):
             self.assertEqual(TRACE.readiness_owner(self.record(), args), self.DEVICE)
             for change in ({'device': 'not-uuid'}, {'bootstatusCompleted': False},
@@ -1606,7 +1606,7 @@ class ReadinessResourceFirstTest(unittest.TestCase):
             def poll(self):
                 return self.returncode
         record = ReadinessObservationTest.record(self)
-        arguments = ['xcrun', 'simctl', 'spawn', self.DEVICE, 'launchctl', 'list']
+        arguments = ['xcrun', 'simctl', 'spawn', self.DEVICE, 'launchctl', 'managerpid']
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, self.CONTEXT), \
              patch.object(TRACE.subprocess, 'Popen', Process), \
              patch.object(TRACE.os, 'getpgid', return_value=99001), \

@@ -346,7 +346,7 @@ class PassiveProcessTraceTest(unittest.TestCase):
                 return self.returncode
 
         destination = Path(directory) / 'processes.jsonl'
-        arguments = ['xcrun', 'simctl', 'spawn', BASE.DEVICE, 'launchctl', 'list']
+        arguments = ['xcrun', 'simctl', 'spawn', BASE.DEVICE, 'launchctl', 'managerpid']
         original_popen = subprocess.Popen
         def getpgid(process_id):
             if clock is not None:

@@ -615,7 +615,7 @@ def readiness_owner(record, arguments):
         'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_JOB', 'GITHUB_SHA')}
     if (not isinstance(device, str) or not ReadinessObservation.UUID.fullmatch(device) or
             not isinstance(nonce, str) or not re.fullmatch(r'[0-9a-f]{32}', nonce) or
-            arguments != ['xcrun', 'simctl', 'spawn', device, 'launchctl', 'list'] or
+            arguments != ['xcrun', 'simctl', 'spawn', device, 'launchctl', 'managerpid'] or
             record.get('name') != 'CMC-Task054-Owned-' + nonce or
             record.get('readinessMethod') != 'owned-descriptor-launchd' or
             record.get('deviceType') != 'com.apple.CoreSimulator.SimDeviceType.iPhone-17' or

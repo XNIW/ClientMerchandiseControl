@@ -203,6 +203,16 @@ void main() {
       final alternateSha = ReleaseConfigAttestation.fromBytes(
         alternateFile.readAsBytesSync(),
       ).sha256;
+      final validatorKernel = '${canonicalRoot.path}/validator.dill';
+      final compile = await Process.run('dart', [
+        'compile',
+        'kernel',
+        '-o',
+        validatorKernel,
+        '$repositoryRoot/tool/check_ios_runtime_config.dart',
+      ]);
+      expect(compile.exitCode, 0, reason: compile.stderr as String);
+
       var stop = false;
       final swapper = () async {
         while (!stop) {
@@ -237,6 +247,7 @@ void main() {
         final result = await _runValidatorBounded(
           repositoryRoot,
           '${live.path}/production.json',
+          validatorKernel: validatorKernel,
         );
         expect((result.stdout as String).trim(), isNot(alternateSha));
         if (result.exitCode == 0) {
@@ -266,11 +277,15 @@ Future<ProcessResult> _runValidator(String repositoryRoot, String path) {
 
 Future<ProcessResult> _runValidatorBounded(
   String repositoryRoot,
-  String path,
-) async {
+  String path, {
+  String? validatorKernel,
+}) async {
   final process = await Process.start('dart', [
-    'run',
-    '$repositoryRoot/tool/check_ios_runtime_config.dart',
+    if (validatorKernel == null) ...[
+      'run',
+      '$repositoryRoot/tool/check_ios_runtime_config.dart',
+    ] else
+      validatorKernel,
     '--config',
     path,
   ]);

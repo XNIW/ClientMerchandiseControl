@@ -22,15 +22,50 @@ import '../../storefront/domain/storefront_models.dart';
 import '../../storefront/presentation/storefront_product_metadata.dart';
 import '../application/product_detail_controller.dart';
 
-class ProductDetailScreen extends ConsumerWidget {
+class ProductDetailScreen extends ConsumerStatefulWidget {
   const ProductDetailScreen({required this.publicationId, super.key});
 
   final String publicationId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ProductDetailScreen> createState() =>
+      _ProductDetailScreenState();
+}
+
+class _ProductDetailScreenState extends ConsumerState<ProductDetailScreen> {
+  static const _minimumStickyCartHeight = 480.0;
+
+  // Keep the cart controls mounted when they move between the two layouts.
+  var _cartActionsKey = GlobalKey();
+
+  @override
+  void didUpdateWidget(covariant ProductDetailScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.publicationId != widget.publicationId) {
+      _cartActionsKey = GlobalKey();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(builder: _buildScaffold);
+
+  Widget _buildScaffold(BuildContext context, BoxConstraints constraints) {
+    final publicationId = widget.publicationId;
     final l10n = AppLocalizations.of(context);
     final state = ref.watch(productDetailControllerProvider(publicationId));
+    final availableHeight =
+        constraints.maxHeight - MediaQuery.paddingOf(context).vertical;
+    final cartScrollsWithProduct =
+        availableHeight < _minimumStickyCartHeight ||
+        MediaQuery.textScalerOf(context).scale(1) >= 1.5;
+    final cartActions = switch (state.product) {
+      final product? => _ProductDetailCartBar(
+        key: _cartActionsKey,
+        product: product,
+      ),
+      null => null,
+    };
+
     return Scaffold(
       appBar: AppBar(
         title: Text(l10n.productDetailTitle),
@@ -50,6 +85,7 @@ class ProductDetailScreen extends ConsumerWidget {
             cachedAt: state.isFromCache ? state.cachedAt : null,
             cacheIsStale: state.isStale,
             cacheIsRefreshing: state.isRefreshing,
+            cartActions: cartScrollsWithProduct ? cartActions : null,
           ),
           ProductDetailLoadStatus.loading => _ProductDetailStatus(
             key: const ValueKey('product-detail-loading'),
@@ -86,16 +122,13 @@ class ProductDetailScreen extends ConsumerWidget {
           ),
         },
       ),
-      bottomNavigationBar: switch (state.product) {
-        final product? => _ProductDetailCartBar(product: product),
-        null => null,
-      },
+      bottomNavigationBar: cartScrollsWithProduct ? null : cartActions,
     );
   }
 }
 
 class _ProductDetailCartBar extends ConsumerStatefulWidget {
-  const _ProductDetailCartBar({required this.product});
+  const _ProductDetailCartBar({required this.product, super.key});
 
   final StorefrontProductSummary product;
 
@@ -240,12 +273,14 @@ class _ProductDetailContent extends StatelessWidget {
     required this.cachedAt,
     required this.cacheIsStale,
     required this.cacheIsRefreshing,
+    required this.cartActions,
   });
 
   final StorefrontProductSummary product;
   final DateTime? cachedAt;
   final bool cacheIsStale;
   final bool cacheIsRefreshing;
+  final Widget? cartActions;
 
   @override
   Widget build(BuildContext context) {
@@ -296,6 +331,10 @@ class _ProductDetailContent extends StatelessWidget {
                           details,
                         ],
                       ),
+                    if (cartActions case final cartActions?) ...[
+                      const SizedBox(height: AppSpacing.xl),
+                      cartActions,
+                    ],
                     const SizedBox(height: AppSpacing.xl),
                     StorefrontProductReviewsSection(publicationId: product.id),
                     const SizedBox(height: AppSpacing.xxl),

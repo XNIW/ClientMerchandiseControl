@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:client_merchandise_control/app/router/app_routes.dart';
 import 'package:client_merchandise_control/app/theme/app_theme.dart';
 import 'package:client_merchandise_control/core/backend/backend_health_service.dart';
@@ -387,25 +389,106 @@ void main() {
       Locale('en'),
       Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans'),
     ]) {
+      final guest = _DetailGuestCartStore();
+      final localeTag = locale.toLanguageTag();
       await tester.binding.setSurfaceSize(const Size(568, 320));
       await tester.pumpWidget(
         _detailApp(
           repository: _DetailRepository(product: _detailProduct()),
+          guestCartStore: guest,
           locale: locale,
           themeMode: ThemeMode.dark,
           textScaler: const TextScaler.linear(2),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.drag(find.byType(ListView), const Offset(0, -900));
-      await tester.pumpAndSettle();
-
+      final content = find.byKey(const ValueKey('product-detail-content'));
       expect(
-        find.byKey(const ValueKey('product-detail-content')),
-        findsOneWidget,
+        tester.getSize(content).height,
+        greaterThan(120),
+        reason: localeTag,
       );
-      expect(tester.takeException(), isNull, reason: locale.toLanguageTag());
+      expect(content.hitTestable(), findsOneWidget, reason: localeTag);
+      final scrollable = find.descendant(
+        of: content,
+        matching: find.byType(Scrollable),
+      );
+      final position = tester.state<ScrollableState>(scrollable).position;
+      final initialOffset = position.pixels;
+      await tester.drag(content, const Offset(0, -250));
+      await tester.pumpAndSettle();
+      expect(position.pixels, greaterThan(initialOffset), reason: localeTag);
+
+      final increase = find.descendant(
+        of: content,
+        matching: find.byKey(const ValueKey('product-quantity-increase')),
+      );
+      final addToCart = find.descendant(
+        of: content,
+        matching: find.byKey(ValueKey('add-to-cart-$_publicationId')),
+      );
+      final reserve = find.descendant(
+        of: content,
+        matching: find.byKey(const ValueKey('reservation-hold-sign-in')),
+      );
+      for (final target in [increase, addToCart]) {
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        expect(target.hitTestable(), findsOneWidget, reason: localeTag);
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.ensureVisible(reserve);
+      await tester.pumpAndSettle();
+      expect(reserve.hitTestable(), findsOneWidget, reason: localeTag);
+      expect(guest.snapshot.items.single.quantity, 2, reason: localeTag);
+      expect(tester.takeException(), isNull, reason: localeTag);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     }
+  });
+
+  testWidgets('conserva quantità e conferma carrello durante il reflow', (
+    tester,
+  ) async {
+    final write = Completer<void>();
+    final guest = _DetailGuestCartStore(beforeWrite: write.future);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(568, 700));
+    await tester.pumpWidget(
+      _detailApp(
+        repository: _DetailRepository(product: _detailProduct()),
+        guestCartStore: guest,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final content = find.byKey(const ValueKey('product-detail-content'));
+    final addToCart = find.byKey(ValueKey('add-to-cart-$_publicationId'));
+    final inlineAddToCart = find.descendant(of: content, matching: addToCart);
+    final l10n = AppLocalizations.of(tester.element(addToCart));
+    expect(inlineAddToCart, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('product-quantity-increase')));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.cartAddQuantityAction(2)), findsOneWidget);
+
+    await tester.tap(addToCart);
+    await tester.pump();
+    expect(guest.setCalls, 1);
+    expect(guest.snapshot.items, isEmpty);
+
+    await tester.binding.setSurfaceSize(const Size(568, 320));
+    await tester.pump();
+    expect(inlineAddToCart, findsOneWidget);
+    expect(find.text(l10n.cartAddQuantityAction(2)), findsOneWidget);
+    expect(find.text(l10n.cartAddedNotice), findsNothing);
+
+    write.complete();
+    await tester.pumpAndSettle();
+    expect(guest.snapshot.items.single.quantity, 2);
+    expect(find.text(l10n.cartAddedNotice), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
 
@@ -532,6 +615,9 @@ StorefrontProductSummary _detailProduct({
 );
 
 final class _DetailGuestCartStore implements GuestCartStore {
+  _DetailGuestCartStore({this.beforeWrite});
+
+  final Future<void>? beforeWrite;
   CustomerCartSnapshot snapshot = CustomerCartSnapshot.empty(
     shopSlug: 'storefront-test',
     source: CartSource.guest,
@@ -551,6 +637,7 @@ final class _DetailGuestCartStore implements GuestCartStore {
   }) async {
     setCalls++;
     lastProduct = product;
+    await beforeWrite;
     final line = CartLine(
       publicationId: product.id,
       publicName: product.name,

@@ -1322,7 +1322,7 @@
     "lib/features/after_sales/data/supabase_customer_after_sales_repository.dart": "66a3d11bbaa016cbfa8beda0a5fce2dd12ba1b6edbdfa854396e22e97e578486",
     "lib/features/cart/data/supabase_customer_cart_repository.dart": "8b9f39aefcc9a129a8cb41e8e4a33a2f3214896b5079723bf3a6365da2d2cf40",
     "lib/features/catalog/data/search_assist_data.dart": "31ebf3a0b4bbd735d21fe371cfe3708f382006572aeffd1503b0a6ed1df188cd",
-    "lib/features/checkout/data/supabase_checkout_repository.dart": "cfb72b9d6c811cb3ad3001a07573c7bf4562984b6f0682f3c01118f1e1c02375",
+    "lib/features/checkout/data/supabase_checkout_repository.dart": "1c5e38b4837db2cf8b692c87e3c597c169d70cc54bb5a2033a3aed41aaac4bf6",
     "lib/features/customer_devices/data/supabase_customer_device_repository.dart": "96fafbcbc92745a909bf644699d45e2477c3d014b2f3218e0d5b1b3fbf0e1f34",
     "lib/features/customer_notifications/data/supabase_customer_notification_repository.dart": "02664a13c6c22e2833b6d8020c51ff1a3e40616e53222856ce11e425deea93c9",
     "lib/features/delivery_context/data/supabase_delivery_context_repository.dart": "7515ce576a0435cb31801df0db7219581d45ee6ae9196a2e0585dfb6885a8b44",

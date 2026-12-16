@@ -156,6 +156,8 @@ jobs:
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CMC_TASK054_IOS_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-26-2
+      CMC_TASK054_IOS_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-16e
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -182,11 +184,8 @@ jobs:
           bash scripts/check-client-security.sh
           --artifact build/ios/iphonesimulator/Runner.app
 
-      - name: Smoke iOS on the declared deployment target
-        run: bash scripts/test-ios-shell-smoke.sh
-
-      - name: Capture commerce UI with synthetic fixtures on iOS
-        run: bash scripts/test-task054-visual.sh --ios
+      - name: Smoke and capture commerce UI on one owned iOS Simulator
+        run: bash scripts/test-ios-shell-smoke.sh --capture-visual
       - name: Save synthetic UI captures
         if: always()
         # actions/upload-artifact v4.6.2

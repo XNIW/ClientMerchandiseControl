@@ -11,17 +11,22 @@ SOURCE = (Path(__file__).parent / 'test-task054-visual.sh').read_text().split("<
 
 class VisualRunnerTest(unittest.TestCase):
     def execute(self, primary=0, shutdown_error=None, delete_error=None,
-                drive_timeout=False, owned=True):
+                drive_timeout=False, owned=True, environment=None):
         actions = []
         processes = []
+        self.created_with = None
 
         def output(command, **kwargs):
             if command[0] == 'xcode-select':
                 return '/mock/Developer\n'
             if command[2] == 'list':
-                return json.dumps({'runtimes': [{'isAvailable': True,
-                    'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-1',
-                    'version': '26.1'}]}).encode()
+                return json.dumps({'runtimes': [
+                    {'isAvailable': True, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-2',
+                     'version': '26.2'},
+                    {'isAvailable': True, 'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
+                     'version': '26.5'},
+                ]}).encode()
+            self.created_with = command[-2:]
             return 'owned-device\n'
 
         def process(command, **kwargs):
@@ -43,7 +48,7 @@ class VisualRunnerTest(unittest.TestCase):
             return Mock(returncode=0)
 
         with patch('sys.argv', ['runner', '--ios'] if owned else ['runner', '--device', 'foreign-device']), \
-             patch('os.environ', {}), patch('os.path.isdir', return_value=True), \
+             patch('os.environ', environment or {}), patch('os.path.isdir', return_value=True), \
              patch('subprocess.check_output', side_effect=output), \
              patch('subprocess.Popen', side_effect=process), \
              patch('subprocess.run', side_effect=cleanup), patch('os.killpg'):
@@ -58,6 +63,38 @@ class VisualRunnerTest(unittest.TestCase):
         code, actions, _ = self.execute()
         self.assertEqual(code, 0)
         self.assertEqual(actions, ['shutdown', 'delete'])
+        self.assertEqual(self.created_with, ['com.apple.CoreSimulator.SimDeviceType.iPhone-17',
+                                             'com.apple.CoreSimulator.SimRuntime.iOS-26-5'])
+
+    def test_explicit_profile_uses_exact_runtime_and_device(self):
+        device_type = 'com.apple.CoreSimulator.SimDeviceType.iPhone-16e'
+        runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-26-2'
+        code, actions, _ = self.execute(environment={
+            'CMC_TASK054_IOS_RUNTIME': runtime, 'CMC_TASK054_IOS_DEVICE_TYPE': device_type,
+        })
+        self.assertEqual(code, 0)
+        self.assertEqual(self.created_with, [device_type, runtime])
+        self.assertEqual(actions, ['shutdown', 'delete'])
+
+    def test_missing_explicit_runtime_fails_before_allocating_device(self):
+        runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-26-4'
+        code, actions, processes = self.execute(environment={
+            'CMC_TASK054_IOS_RUNTIME': runtime,
+            'CMC_TASK054_IOS_DEVICE_TYPE': 'com.apple.CoreSimulator.SimDeviceType.iPhone-16e',
+        })
+        self.assertIn(runtime, code)
+        self.assertIsNone(self.created_with)
+        self.assertEqual(actions, [])
+        self.assertEqual(processes, [])
+
+    def test_partial_profile_fails_before_allocating_device(self):
+        code, actions, processes = self.execute(environment={
+            'CMC_TASK054_IOS_DEVICE_TYPE': 'com.apple.CoreSimulator.SimDeviceType.iPhone-16e',
+        })
+        self.assertIn('set both', code)
+        self.assertIsNone(self.created_with)
+        self.assertEqual(actions, [])
+        self.assertEqual(processes, [])
 
     def test_primary_failure_preserved(self):
         code, actions, _ = self.execute(primary=7)

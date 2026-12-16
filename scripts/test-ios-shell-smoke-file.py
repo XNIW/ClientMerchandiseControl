@@ -6,12 +6,15 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).with_name('lib')))
 import ios_shell_smoke as smoke
+import ios_shell_owner as owner_module
 
 
 class SmokeContractTest(unittest.TestCase):
@@ -131,6 +134,112 @@ class SmokeContractTest(unittest.TestCase):
                 self.assertEqual(installed, bool(gate_mask))
                 self.assertGreaterEqual(len(owner_checks), 2)
                 self.assertFalse(any('drive' in args or 'spawn' in args for args in calls))
+
+
+class OwnerCustodyTest(unittest.TestCase):
+    device = 'e56fee52-4c80-4555-b8e8-bd442a754aac'
+    runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-26-2'
+    device_type = 'com.apple.CoreSimulator.SimDeviceType.iPhone-16e'
+
+    def simulator(self, directory, create_mode):
+        owner = owner_module.SimulatorOwner(self.runtime, self.device_type, directory)
+        calls = []
+        devices = []
+
+        def command(argv, timeout, *, capture=False, input_text=None, check=True):
+            calls.append(argv)
+            action = argv[2]
+            if action == 'create':
+                self.assertTrue(json.loads(owner.path.read_text())['creationStarted'])
+                if create_mode != 'unknown':
+                    devices.append(dict(udid=self.device, name=owner.name, state='Booted',
+                        deviceTypeIdentifier='foreign' if create_mode == 'foreign' else self.device_type))
+                if create_mode == 'signal':
+                    owner.interrupted(signal.SIGTERM, None)
+                    return 0, self.device
+                if create_mode == 'nonzero':
+                    return 2, self.device
+                raise owner_module.CommandFailure('create timeout', 124)
+            if action == 'list':
+                return json.dumps({'devices': {self.runtime: devices}})
+            self.assertIn(self.device, argv)
+            if action == 'delete':
+                devices.clear()
+            return ''
+
+        owner.command = command
+        return owner, calls
+
+    def test_create_timeout_recovers_only_exact_own_device(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner, calls = self.simulator(directory, 'timeout')
+            with self.assertRaisesRegex(owner_module.CommandFailure, 'create timeout'):
+                owner.create()
+            self.assertIsNone(owner.device)
+            self.assertTrue(owner.cleanup())
+            self.assertEqual(owner.device, self.device)
+            self.assertTrue(owner.receipt['recoveredFromInventory'])
+            self.assertTrue(owner.receipt['deviceReleased'])
+            self.assertIn(['xcrun', 'simctl', 'delete', self.device], calls)
+
+    def test_explicit_runtime_is_bounded_and_never_uses_an_alternative(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner = owner_module.SimulatorOwner(self.runtime, self.device_type, directory)
+            owner.command = Mock(return_value=json.dumps({'runtimes': [dict(
+                identifier='com.apple.CoreSimulator.SimRuntime.iOS-26-5',
+                version='26.5', isAvailable=True)]}))
+            with self.assertRaisesRegex(smoke.SmokeFailure, 'runtime richiesto assente'):
+                owner.select_runtime()
+            owner.command.assert_called_once_with(['xcrun', 'simctl', 'list', 'runtimes', '--json'],
+                                                  30, capture=True)
+            self.assertFalse(owner.receipt['creationStarted'])
+
+    def test_signal_and_nonzero_create_keep_returned_uuid_for_cleanup(self):
+        for mode, error_type, code in (('signal', SystemExit, 143),
+                                       ('nonzero', owner_module.CommandFailure, 2)):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                owner, calls = self.simulator(directory, mode)
+                with self.assertRaises(error_type) as error:
+                    owner.create()
+                self.assertEqual(error.exception.code, code)
+                self.assertEqual(owner.device, self.device)
+                self.assertTrue(owner.cleanup())
+                self.assertIn(['xcrun', 'simctl', 'delete', self.device], calls)
+
+    def test_foreign_or_unresolved_create_cannot_promote_cleanup(self):
+        for mode, expected in (('foreign', 'FAIL'), ('unknown', 'BLOCKED')):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                owner, calls = self.simulator(directory, mode)
+                with self.assertRaises(owner_module.CommandFailure):
+                    owner.create()
+                self.assertFalse(owner.cleanup())
+                self.assertEqual(owner.receipt['cleanup'], expected)
+                self.assertFalse(any(action[2] in ('shutdown', 'delete') for action in calls))
+
+    def test_successful_leader_still_requires_owned_group_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner = owner_module.SimulatorOwner(self.runtime, self.device_type, directory)
+            child = Mock(pid=8459, returncode=0)
+            child.communicate.return_value = ('ok', '')
+            with patch.object(owner_module.subprocess, 'Popen', return_value=child), \
+                 patch.object(owner_module, 'group_has_live_members', return_value=True) as inspect, \
+                 patch.object(owner_module, 'stop_owned_process') as stop:
+                self.assertEqual(owner.command(['candidate'], 5, capture=True), 'ok')
+                inspect.assert_called_once_with(child.pid)
+                stop.assert_called_once_with(child)
+
+    def test_unqualified_process_probe_stays_failed_after_own_stop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner = owner_module.SimulatorOwner(self.runtime, self.device_type, directory)
+            child = Mock(pid=8459, returncode=0)
+            child.communicate.return_value = ('ok', '')
+            with patch.object(owner_module.subprocess, 'Popen', return_value=child), \
+                 patch.object(owner_module, 'group_has_live_members', side_effect=OSError), \
+                 patch.object(owner_module, 'stop_owned_process') as stop:
+                with self.assertRaisesRegex(owner_module.CommandFailure, 'probe gruppo proprio'):
+                    owner.command(['candidate'], 5, capture=True)
+                self.assertTrue(owner.process_cleanup_failed)
+                stop.assert_called_once_with(child)
 
 
 if __name__ == '__main__':

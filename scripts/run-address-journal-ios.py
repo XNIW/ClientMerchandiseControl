@@ -31,6 +31,11 @@ IOS = module('journal_ios_owner', 'run-task054-ios-owned.py')
 Failure = ANDROID.Failure
 INSTALL_ADMISSION_DEFINE = '--dart-define=CMC_IOS_NATIVE_INSTALL_ADMISSION=true'
 INSTALL_ADMISSION_VERSION = 'ios-native-install-admission.v1'
+APP_CONTAINER_ABSENT = (
+    'An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=2):\n'
+    'The operation couldn’t be completed. No such file or directory\n'
+    'No such file or directory'
+)
 
 
 def bundle_digest(bundle):
@@ -286,7 +291,7 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
                                        check=False)
             if code == 0:
                 raise Failure(self.phase, 1, 'package già presente; nessuna reinstallazione')
-            if code != 2 or '(domain=NSPOSIXErrorDomain, code=2)' not in output:
+            if code != 2 or output != APP_CONTAINER_ABSENT:
                 raise Failure(self.phase, 1, 'assenza del package non dimostrata')
             return
         _, inventory = self.simctl(['listapps', self.serial])

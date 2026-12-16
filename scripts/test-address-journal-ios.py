@@ -41,12 +41,16 @@ class IosJournalTest(unittest.TestCase):
     def test_install_admission_checks_exact_package_without_global_registry(self):
         runner = self.runner('/fixture')
         runner.install_admission = True
-        absent = (2, 'An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=2):\nNo such file or directory')
+        absent = (2, 'An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=2):\n'
+                     'The operation couldn’t be completed. No such file or directory\n'
+                     'No such file or directory')
         with patch.object(runner, 'simctl', return_value=absent) as simctl:
             runner.require_fixture_absent()
         simctl.assert_called_once_with(
             ['get_app_container', runner.serial, M.ANDROID.PACKAGE, 'app'], check=False)
-        for result in ((0, '/owned/Runner.app'), (2, 'invalid device'), (124, 'timeout')):
+        for result in ((0, '/owned/Runner.app'), (2, 'invalid device'), (124, 'timeout'),
+                       (2, '(domain=NSPOSIXErrorDomain, code=2): invalid device'),
+                       (2, absent[1] + '\nUnable to contact app services')):
             with self.subTest(result=result), patch.object(runner, 'simctl', return_value=result):
                 with self.assertRaises(M.Failure):
                     runner.require_fixture_absent()

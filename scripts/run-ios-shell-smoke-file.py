@@ -171,6 +171,8 @@ class IosShellSmokeFileRunner(JOURNAL['IosJournalRunner']):
                     simulator_cleanup='NOT_RUN', results=self.results,
                     diagnostics=self.diagnostics), output, indent=2)
                 output.write('\n')
+        if not code:
+            print('PASS: native iOS shell smoke (owned terminal file)', flush=True)
         return code
 
 

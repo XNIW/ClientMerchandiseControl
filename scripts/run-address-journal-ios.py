@@ -69,8 +69,8 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         self.diagnostics = {}
         self.current_probe = None
 
-    def owner_command(self, arguments, timeout, capture=False):
-        return self.command(arguments, timeout, capture=True)[1]
+    def owner_command(self, arguments, timeout, capture=False, input_text=None):
+        return self.command(arguments, timeout, capture=True, input_text=input_text)[1]
 
     def check_owner(self):
         self.owner.load()

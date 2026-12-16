@@ -148,7 +148,7 @@ def operation(arguments):
         action = arguments[2]
         return 'simctl-' + action if action in (
             'help', 'list', 'create', 'boot', 'bootstatus', 'shutdown', 'delete',
-            'listapps', 'install', 'launch', 'terminate', 'get_app_container', 'spawn') else 'simctl'
+            'listapps', 'install', 'launch', 'terminate', 'get_app_container', 'spawn', 'getenv') else 'simctl'
     return {'ps': 'ps-probe', 'open': 'simulator-open', 'xcode-select': 'developer-path',
             'flutter': 'flutter', 'git': 'revision', 'plutil': 'plist-conversion'}.get(
                 arguments[0] if arguments else '', 'subprocess')

@@ -23,8 +23,11 @@ PREFIX = 'CMC-Task054-Owned-'
 OWNER_CONTEXT = ('GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_JOB', 'GITHUB_SHA')
 OWNED_ENVIRONMENT = 'owned-launchd-environment'
 OWNED_DESCRIPTOR = 'owned-descriptor-launchd'
+OWNED_APP_SERVICES = 'owned-descriptor-app-services'
+DESCRIPTOR_METHODS = (OWNED_DESCRIPTOR, OWNED_APP_SERVICES)
 LEGACY_DESCRIPTOR_KIND = 'owned-descriptor-launchd.v2'
 DESCRIPTOR_KIND = 'owned-descriptor-launchd.v3'
+APP_SERVICES_KIND = 'owned-descriptor-app-services.v1'
 PROFILE = runpy.run_path(str(Path(__file__).with_name('ios-owned-simulator-profile.py')))
 OWNED_DEVICE_TYPE = PROFILE['DEFAULT_DEVICE']
 READINESS_BUDGET = 30
@@ -198,6 +201,23 @@ def descriptor_attestation(before, after, bootstrap_manager_pid=None):
     return attestation
 
 
+def app_services_attestation(before, after, registry_digest, system_apps):
+    if (not isinstance(registry_digest, str) or not re.fullmatch(r'[0-9a-f]{64}', registry_digest) or
+            type(system_apps) is not int or not 1 <= system_apps <= 512):
+        raise Failure(2, 'registro app del device non qualificato')
+    return {
+        'kind': APP_SERVICES_KIND,
+        'bootstatusExitCode': 0, 'descriptorReadbacksQualified': True,
+        'udidMatches': True, 'nameMatches': True, 'runtimeMatches': True,
+        'deviceTypeMatches': True, 'deviceEnvironmentUdidMatches': True,
+        'descriptorBeforeSha256': before['fileSha256'],
+        'descriptorAfterSha256': after['fileSha256'],
+        'appRegistryExitCode': 0, 'appRegistrySha256': registry_digest,
+        'registeredSystemApps': system_apps, 'commandBudgetSeconds': READINESS_BUDGET,
+        'globalPostBootInventory': 'NOT_RUN',
+    }
+
+
 def process_diagnostic(operation, error=None, **metadata):
     # Mai str(error), cmd, stdout, stderr o nomi/argomenti di processi altrui.
     detail = dict(operation=operation, **metadata)
@@ -317,14 +337,18 @@ class IosOwnedRunner:
             return
         raise Failure(128 + signum, 'interrotto')
 
-    def command(self, arguments, timeout, capture=False):
+    def command(self, arguments, timeout, capture=False, input_text=None):
         print('+ ' + ' '.join(arguments), flush=True)
+        stdin = {'stdin': subprocess.PIPE} if input_text is not None else {}
         process = subprocess.Popen(arguments, start_new_session=True,
                                    stdout=subprocess.PIPE if capture else None,
-                                   text=True)
+                                   text=True, **stdin)
         primary, output = None, ''
         try:
-            output, _ = process.communicate(timeout=timeout)
+            if input_text is None:
+                output, _ = process.communicate(timeout=timeout)
+            else:
+                output, _ = process.communicate(input=input_text, timeout=timeout)
             output = output or ''
             if process.returncode:
                 primary = Failure(process.returncode if process.returncode > 0
@@ -447,7 +471,7 @@ class IosOwnedRunner:
         context = {key: os.environ.get(key) for key in OWNER_CONTEXT}
         if (record is None or not isinstance(record.get('device'), str) or
                 device.lower() != record['device'].lower() or
-                record.get('readinessMethod') != OWNED_DESCRIPTOR or
+                record.get('readinessMethod') not in DESCRIPTOR_METHODS or
                 record.get('creationStarted') is not True or
                 record.get('bootstatusCompleted') is not True or
                 record.get('cleanup') != 'NOT_RUN' or
@@ -481,18 +505,20 @@ class IosOwnedRunner:
         remaining_budget()
         before = owned_descriptor_observation(record)
         validate_descriptor_readback(before, record)
-        # Nome senza slash: simctl cerca il PATH del device, non il root host.
-        # Spawn normale conserva il requisito launchd/Booted. Il PID è del
-        # bootstrap interno al device, mai del processo host.
-        manager_pid_text = self.command(
-            ['xcrun', 'simctl', 'spawn', record['device'], 'launchctl', 'managerpid'],
-            remaining_budget(), capture=True).strip()
-        remaining_budget()
-        if not re.fullmatch(r'[1-9][0-9]{0,9}', manager_pid_text):
-            raise Failure(2, 'PID bootstrap launchd non valido')
-        manager_pid = int(manager_pid_text)
-        if not valid_bootstrap_manager_pid(manager_pid):
-            raise Failure(2, 'PID bootstrap launchd non valido')
+        application_services = record['readinessMethod'] == OWNED_APP_SERVICES
+        if application_services:
+            registry_digest, system_apps = self.observe_app_services(record['device'], remaining_budget)
+        else:
+            # Spawn ordinario di launchctl nel device, mai comando host o standalone.
+            manager_pid_text = self.command(
+                ['xcrun', 'simctl', 'spawn', record['device'], 'launchctl', 'managerpid'],
+                remaining_budget(), capture=True).strip()
+            remaining_budget()
+            if not re.fullmatch(r'[1-9][0-9]{0,9}', manager_pid_text):
+                raise Failure(2, 'PID bootstrap launchd non valido')
+            manager_pid = int(manager_pid_text)
+            if not valid_bootstrap_manager_pid(manager_pid):
+                raise Failure(2, 'PID bootstrap launchd non valido')
         after = owned_descriptor_observation(record)
         validate_descriptor_readback(after, record)
         remaining_budget()
@@ -504,11 +530,34 @@ class IosOwnedRunner:
                 self.process_cleanup_failed):
             raise Failure(2, 'identità/context descriptor cambiati durante readiness')
         record['descriptorReadback'] = {'before': before, 'after': after}
-        record['readinessAttestation'] = descriptor_attestation(before, after, manager_pid)
+        record['readinessAttestation'] = (
+            app_services_attestation(before, after, registry_digest, system_apps)
+            if application_services else descriptor_attestation(before, after, manager_pid))
         record['ready'] = was_ready
         self.observed_device_state = 'Booted'
         self.persist()
         return True
+
+    def observe_app_services(self, device, remaining_budget):
+        # Booted da solo non attesta il servizio usato per installare/lanciare.
+        # Prima verifica l'ambiente di quello UUID, poi interroga il suo registro.
+        device_udid = self.command(['xcrun', 'simctl', 'getenv', device, 'SIMULATOR_UDID'],
+                                   remaining_budget(), capture=True).strip()
+        if device_udid.upper() != device.upper():
+            raise Failure(2, 'ambiente launchd del device non coincide')
+        registry = self.command(['xcrun', 'simctl', 'listapps', device],
+                                remaining_budget(), capture=True)
+        payload = registry.encode()
+        if not 0 < len(payload) <= 1024 * 1024:
+            raise Failure(2, 'registro app vuoto o oltre il limite')
+        apps = json.loads(self.command(['plutil', '-convert', 'json', '-o', '-', '--', '-'],
+                                       remaining_budget(), capture=True, input_text=registry))
+        if not isinstance(apps, dict) or not 1 <= len(apps) <= 512:
+            raise Failure(2, 'registro app del device non valido')
+        system_apps = sum(isinstance(entry, dict) and entry.get('ApplicationType') == 'System' and
+                          entry.get('CFBundleIdentifier') == bundle_id
+                          for bundle_id, entry in apps.items())
+        return hashlib.sha256(payload).hexdigest(), system_apps
 
     def check_device(self, device, ready=False, owned=False):
         if not UUID.fullmatch(device):
@@ -517,7 +566,7 @@ class IosOwnedRunner:
                 self.record.get('readinessMethod') == OWNED_ENVIRONMENT:
             return self.check_owned_environment(device)
         if ready and owned and self.record is not None and \
-                self.record.get('readinessMethod') == OWNED_DESCRIPTOR:
+                self.record.get('readinessMethod') in DESCRIPTOR_METHODS:
             return self.check_owned_descriptor(device)
         entry, runtime = self.device_record(device)
         self.observed_device_state = entry.get('state') if entry else None
@@ -538,14 +587,14 @@ class IosOwnedRunner:
                 simulator_profile=None):
         self.record = {'schemaVersion': 1, 'nonce': uuid.uuid4().hex,
                        'device': None, 'creationStarted': False, 'cleanup': 'NOT_RUN'}
-        if readiness_attestation not in ('inventory', OWNED_ENVIRONMENT, OWNED_DESCRIPTOR):
+        if readiness_attestation not in ('inventory', OWNED_ENVIRONMENT, *DESCRIPTOR_METHODS):
             raise Failure(2, 'metodo readiness non autorizzato')
         if simulator_profile is not None and (simulator_profile != PROFILE['CI_PROFILE'] or
-                                               readiness_attestation != OWNED_DESCRIPTOR):
+                                               readiness_attestation not in DESCRIPTOR_METHODS):
             raise Failure(2, 'profilo Simulator richiesto senza readiness descriptor')
         if readiness_attestation != 'inventory':
             self.record['readinessMethod'] = readiness_attestation
-        if readiness_attestation == OWNED_DESCRIPTOR:
+        if readiness_attestation in DESCRIPTOR_METHODS:
             self.record['deviceType'] = OWNED_DEVICE_TYPE
         if simulator_profile is not None:
             self.record.update(simulatorProfile=simulator_profile, deviceType=PROFILE['CI_DEVICE'],
@@ -648,9 +697,9 @@ class IosOwnedRunner:
         if record.get('ownerContext') != {key: os.environ.get(key) for key in OWNER_CONTEXT}:
             raise Failure(2, 'receipt di altra run/job/revisione: nessuna mutazione')
         method = record.get('readinessMethod')
-        if method is not None and method not in (OWNED_ENVIRONMENT, OWNED_DESCRIPTOR):
+        if method is not None and method not in (OWNED_ENVIRONMENT, *DESCRIPTOR_METHODS):
             raise Failure(2, 'receipt metodo readiness invalido')
-        if 'simulatorProfile' in record and (method != OWNED_DESCRIPTOR or
+        if 'simulatorProfile' in record and (method not in DESCRIPTOR_METHODS or
                                              not PROFILE['descriptor_profile_matches'](record)):
             raise Failure(2, 'receipt profilo Simulator invalido')
         if method == OWNED_ENVIRONMENT and record.get('ready'):
@@ -663,7 +712,7 @@ class IosOwnedRunner:
             if record.get('bootstatusCompleted') is not True or \
                     record.get('readinessAttestation') != expected:
                 raise Failure(2, 'receipt readiness per-device non attestata')
-        if method == OWNED_DESCRIPTOR and record.get('ready'):
+        if method in DESCRIPTOR_METHODS and record.get('ready'):
             readback = record.get('descriptorReadback')
             if (record.get('bootstatusCompleted') is not True or
                     record.get('creationStarted') is not True or
@@ -675,12 +724,16 @@ class IosOwnedRunner:
             actual = record.get('readinessAttestation')
             if not isinstance(actual, dict):
                 raise Failure(2, 'receipt descriptor attestazione invalida')
-            manager_pid = None
-            if actual.get('kind') != LEGACY_DESCRIPTOR_KIND:
-                manager_pid = actual.get('bootstrapManagerPid')
-                if not valid_bootstrap_manager_pid(manager_pid):
-                    raise Failure(2, 'receipt descriptor PID bootstrap non valido')
-            expected = descriptor_attestation(readback['before'], readback['after'], manager_pid)
+            if method == OWNED_APP_SERVICES:
+                expected = app_services_attestation(readback['before'], readback['after'],
+                    actual.get('appRegistrySha256'), actual.get('registeredSystemApps'))
+            else:
+                manager_pid = None
+                if actual.get('kind') != LEGACY_DESCRIPTOR_KIND:
+                    manager_pid = actual.get('bootstrapManagerPid')
+                    if not valid_bootstrap_manager_pid(manager_pid):
+                        raise Failure(2, 'receipt descriptor PID bootstrap non valido')
+                expected = descriptor_attestation(readback['before'], readback['after'], manager_pid)
             if (actual != expected or
                     any(type(actual.get(key)) is not type(value) for key, value in expected.items())):
                 raise Failure(2, 'receipt descriptor attestazione invalida')
@@ -783,7 +836,7 @@ def main(argv=None):
                          help='prepara il solo simulatore proprio via simctl, senza interfaccia GUI')
     prepare.add_argument('--simulator-profile', choices=(PROFILE['CI_PROFILE'],))
     prepare.add_argument('--readiness-attestation',
-                         choices=('inventory', OWNED_ENVIRONMENT, OWNED_DESCRIPTOR), default='inventory',
+                         choices=('inventory', OWNED_ENVIRONMENT, *DESCRIPTOR_METHODS), default='inventory',
                          help='opt-in per-device; inventory globale resta il comportamento storico')
     prepare.add_argument('--observe-owned-descriptor', action='store_true',
                          help='osserva solo metadata del UUID creato; non sostituisce readiness')

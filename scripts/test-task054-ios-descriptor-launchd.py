@@ -121,6 +121,95 @@ class DescriptorFixture(BASE.Fixture):
                 if args[:3] == ['xcrun', 'simctl', 'spawn']]
 
 
+class AppServicesFixture(DescriptorFixture):
+    def __init__(self, directory):
+        super().__init__(directory)
+        self.environment_udid = BASE.DEVICE
+        self.registry = {'com.apple.mobilesafari': {
+            'ApplicationType': 'System', 'CFBundleIdentifier': 'com.apple.mobilesafari'}}
+        self.listapps_failure = None
+
+    def command(self, runner, arguments, timeout, capture=False, input_text=None):
+        if arguments == ['xcrun', 'simctl', 'getenv', BASE.DEVICE, 'SIMULATOR_UDID']:
+            self.calls.append((arguments, timeout))
+            return self.environment_udid
+        if arguments == ['xcrun', 'simctl', 'listapps', BASE.DEVICE]:
+            self.calls.append((arguments, timeout))
+            if self.listapps_failure:
+                raise self.listapps_failure
+            return json.dumps(self.registry)
+        if arguments == ['plutil', '-convert', 'json', '-o', '-', '--', '-']:
+            self.calls.append((arguments, timeout))
+            if input_text != json.dumps(self.registry):
+                raise AssertionError('missing owned app registry in conversion input')
+            return input_text
+        return super().command(runner, arguments, timeout, capture)
+
+
+class OwnedAppServicesTest(unittest.TestCase):
+    def test_descriptors_bracket_environment_and_real_app_registry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = AppServicesFixture(directory)
+            self.assertEqual(fixture.execute(method=M.OWNED_APP_SERVICES), 0)
+            proof = fixture.saved()['readinessAttestation']
+            self.assertEqual(proof['kind'], M.APP_SERVICES_KIND)
+            self.assertEqual(proof['registeredSystemApps'], 1)
+            self.assertTrue(proof['deviceEnvironmentUdidMatches'])
+            self.assertEqual(fixture.observations, 2)
+            self.assertEqual(fixture.spawns(), [])
+            operations = [arguments[2] for arguments, _ in fixture.calls
+                          if arguments[:3] in (['xcrun', 'simctl', 'getenv'],
+                                               ['xcrun', 'simctl', 'listapps'])]
+            self.assertEqual(operations, ['getenv', 'listapps'])
+            self.assertFalse(any(BASE.FOREIGN in args for args, _ in fixture.calls))
+            for arguments, budget in fixture.calls:
+                if arguments[0] == 'plutil' or arguments[2:3] in (['getenv'], ['listapps']):
+                    self.assertLessEqual(budget, 30)
+            self.assertEqual(fixture.execute('smoke'), 0)
+            self.assertEqual(fixture.observations, 4)
+            old = fixture.saved()
+            self.assertEqual(old['readinessAttestation']['kind'], M.APP_SERVICES_KIND)
+            self.assertEqual(fixture.execute('cleanup'), 0)
+
+    def test_wrong_device_missing_system_app_or_timeout_never_promote(self):
+        changes = (
+            ('environment_udid', BASE.FOREIGN, 2),
+            ('registry', {}, 2),
+            ('registry', {'com.test.app': {'ApplicationType': 'User'}}, 2),
+            ('listapps_failure', M.Failure(124, 'app registry timeout'), 124),
+        )
+        for field, value, code in changes:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                fixture = AppServicesFixture(directory)
+                setattr(fixture, field, value)
+                self.assertEqual(fixture.execute(method=M.OWNED_APP_SERVICES), code)
+                self.assertNotIn('readinessAttestation', fixture.saved())
+                self.assertFalse(fixture.saved().get('ready', False))
+                self.assertEqual(fixture.saved()['cleanup'], 'PASS')
+
+    def test_stale_app_service_receipt_is_not_reused_after_fresh_check_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = AppServicesFixture(directory)
+            self.assertEqual(fixture.execute(method=M.OWNED_APP_SERVICES), 0)
+            fixture.environment_udid = BASE.FOREIGN
+            self.assertEqual(fixture.execute('smoke'), 2)
+            self.assertFalse(fixture.saved()['ready'])
+            self.assertNotIn('readinessAttestation', fixture.saved())
+
+    def test_receipt_rejects_relabelled_launchd_or_app_registry_proof(self):
+        for field, value in (('kind', 'owned-descriptor-launchd.v3'),
+                             ('registeredSystemApps', True), ('appRegistrySha256', 'invalid')):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                fixture = AppServicesFixture(directory)
+                self.assertEqual(fixture.execute(method=M.OWNED_APP_SERVICES), 0)
+                saved = fixture.saved()
+                saved['readinessAttestation'][field] = value
+                fixture.path.write_text(json.dumps(saved))
+                calls_before = len(fixture.calls)
+                self.assertEqual(fixture.execute('smoke'), 2)
+                self.assertEqual(len(fixture.calls), calls_before)
+
+
 class OwnedDescriptorLaunchdTest(unittest.TestCase):
     def assert_not_ready(self, fixture, cleanup='PASS'):
         saved = fixture.saved()

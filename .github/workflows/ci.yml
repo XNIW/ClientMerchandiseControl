@@ -184,6 +184,8 @@ jobs:
           bash scripts/check-client-security.sh
           --artifact build/ios/iphonesimulator/Runner.app
 
+      - name: Validate native iOS smoke receipt boundaries
+        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-ios-shell-smoke-file.py
       - name: Smoke and capture commerce UI on one owned iOS Simulator
         run: bash scripts/test-ios-shell-smoke.sh --capture-visual
       - name: Save synthetic UI captures
@@ -192,7 +194,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: task054-ios-visual-fixtures
-          path: build/task054/visual/*.png
+          path: |
+            build/task054/visual/*.png
+            build/task054/ios-shell-owner.json
+            build/task054/ios-shell-smoke/runner.json
           if-no-files-found: warn
           retention-days: 7
 

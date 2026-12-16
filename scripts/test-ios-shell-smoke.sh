@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 # Runner macOS26/Xcode26, target prodotto14.0 invariato. Simulatore creato dalla run.
 if [[ $# -ne 0 && ! ( $# -eq 1 && "$1" == "--capture-visual" ) ]]; then
     printf 'USAGE: test-ios-shell-smoke.sh [--capture-visual]\n' >&2
@@ -25,26 +26,34 @@ if not available:
 print(sorted(available, key=lambda r: tuple(map(int, r["version"].split("."))))[-1]["identifier"])
 ')"
 cmc_device_type="${CMC_TASK054_IOS_DEVICE_TYPE:-com.apple.CoreSimulator.SimDeviceType.iPhone-17}"
-cmc_device="$(xcrun simctl create CMC-Task054 "$cmc_device_type" "$cmc_runtime")"
-# Un processo Flutter bloccato deve fallire prima del timeout del job, lasciando
-# visibile l'ultimo comando install/launch/discovery. Si termina solo il suo gruppo.
-python3 - "$cmc_device" "$@" <<'PY'
+python3 - "$cmc_runtime" "$cmc_device_type" "$@" <<'PY'
+import json
 import os
+from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
+import uuid
 
-device = sys.argv[1]
-capture_visual = sys.argv[2:] == ["--capture-visual"]
+sys.path.insert(0, str(Path('scripts/lib').resolve()))
+from ios_shell_smoke import SmokeFailure, run_native_smoke
+
+runtime, device_type = sys.argv[1:3]
+capture_visual = sys.argv[3:] == ['--capture-visual']
+name = 'CMC-Task054-' + uuid.uuid4().hex
+device = None
 
 
-def run(command, timeout):
-    print("+ " + " ".join(command), flush=True)
-    process = subprocess.Popen(command, start_new_session=True)
+def run(command, timeout, *, capture=False, input_text=None, check=True):
+    print('+ ' + ' '.join(command), flush=True)
+    process = subprocess.Popen(command, start_new_session=True, text=True,
+        stdin=subprocess.PIPE if input_text is not None else None,
+        stdout=subprocess.PIPE if capture else None,
+        stderr=subprocess.PIPE if capture else None)
     try:
-        code = process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        print(f"FAIL: timeout dopo {timeout}s", flush=True)
+        result, _ = process.communicate(input_text, timeout=timeout)
+    except BaseException as error:
         try:
             os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError:
@@ -58,15 +67,57 @@ def run(command, timeout):
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        process.wait()
-        raise SystemExit(124)
-    if code:
-        raise SystemExit(code)
+        process.wait(timeout=2)
+        if isinstance(error, subprocess.TimeoutExpired):
+            print(f'FAIL: timeout dopo {timeout:.2f}s', flush=True)
+            raise SystemExit(124) from None
+        raise
+    code = process.returncode
+    if check and code:
+        raise SystemExit(code if code > 0 else 128 - code)
+    result = (result or '').strip()
+    return result if check else (code, result)
 
 
+def owned_entry(timeout=30):
+    inventory = json.loads(run(['xcrun', 'simctl', 'list', 'devices', '--json'], timeout, capture=True))
+    devices = inventory.get('devices') if isinstance(inventory, dict) else None
+    if not isinstance(devices, dict) or any(not isinstance(rows, list) or
+            any(not isinstance(row, dict) for row in rows) for rows in devices.values()):
+        raise SmokeFailure('inventory simulatori non verificabile')
+    matches = [(runtime_id, row) for runtime_id, rows in devices.items()
+               for row in rows if str(row.get('udid', '')).lower() == device.lower()]
+    if not matches:
+        return None
+    if (len(matches) != 1 or matches[0][0] != runtime or matches[0][1].get('name') != name or
+            matches[0][1].get('deviceTypeIdentifier') != device_type):
+        raise SmokeFailure('inventory UUID non coincide con il simulatore proprio')
+    return matches[0][1]
+
+
+def require_owner(timeout=30):
+    entry = owned_entry(timeout)
+    if not entry or entry.get('state') != 'Booted' or entry.get('isAvailable') is not True:
+        raise SmokeFailure('simulatore proprio non Booted e disponibile')
+
+
+def interrupted(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+for signum in (signal.SIGTERM, signal.SIGINT):
+    signal.signal(signum, interrupted)
 primary_failure = None
-cleanup_failed = False
+owner_receipt = {'schemaVersion': 1, 'runtime': runtime, 'deviceType': device_type,
+                 'name': name, 'cleanup': 'NOT_RUN'}
 try:
+    identifier = run(['xcrun', 'simctl', 'create', name, device_type, runtime], 30, capture=True)
+    if not re.fullmatch(r'[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}', identifier):
+        raise SmokeFailure('create non ha restituito un UUID valido')
+    device = identifier
+    owner_receipt['device'] = device
+    if owned_entry() is None:
+        raise SmokeFailure('device proprio non presente dopo create')
     developer = os.environ.get("DEVELOPER_DIR") or subprocess.check_output(
         ["xcode-select", "-p"], text=True, timeout=15
     ).strip()
@@ -74,11 +125,12 @@ try:
     run(["open", "-a", f"{developer}/Applications/Simulator.app",
          "--args", "-CurrentDeviceUDID", device], 60)
     run(["xcrun", "simctl", "bootstatus", device, "-b"], 300)
-    run(["flutter", "test", "integration_test/app_shell_smoke_test.dart",
-         "-d", device, "--no-pub", "--reporter", "expanded", "--verbose"], 900)
+    owner_receipt['bootstatusCompleted'] = True
+    run_native_smoke(run, require_owner, device)
+    print('PASS: native iOS shell smoke (owned terminal file)', flush=True)
     if capture_visual:
-        print("PASS: native iOS shell smoke", flush=True)
         run(["xcrun", "simctl", "bootstatus", device, "-b"], 300)
+        require_owner()
         # The existing visual driver owns its 900-second subprocess deadline.
         # The smoke wrapper remains the sole owner of the Simulator.
         visual = subprocess.run(["bash", "scripts/test-task054-visual.sh", "--device", device],
@@ -88,23 +140,39 @@ try:
 except BaseException as error:
     primary_failure = error
 finally:
-    # Stato tecnico, senza esportare dati applicativi o argomenti dei processi.
-    for command in (["xcrun", "simctl", "list", "devices", "booted"],
-                    ["ps", "-axo", "pid,ppid,stat,comm"],
-                    ["xcrun", "simctl", "shutdown", device],
-                    ["xcrun", "simctl", "delete", device]):
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(signum, signal.SIG_IGN)
+    if device is not None:
         try:
-            result = subprocess.run(command, timeout=30, check=False)
-            if command[-1] == device and result.returncode:
-                cleanup_failed = True
-                print("Simulator cleanup failed: " + command[2], flush=True)
-        except (OSError, subprocess.TimeoutExpired):
-            if command[-1] == device:
-                cleanup_failed = True
-            print("Diagnostica/cleanup non concluso: " + command[0], flush=True)
+            entry = owned_entry()
+            shutdown_failed = False
+            if entry is not None:
+                if entry.get('state') != 'Shutdown':
+                    try:
+                        run(['xcrun', 'simctl', 'shutdown', device], 30)
+                    except (OSError, SystemExit, subprocess.TimeoutExpired):
+                        shutdown_failed = True
+                run(['xcrun', 'simctl', 'delete', device], 30)
+            if owned_entry() is not None:
+                raise SmokeFailure('simulatore proprio ancora presente')
+            owner_receipt['deviceReleased'] = True
+            if shutdown_failed:
+                raise SmokeFailure('shutdown non verificato prima della rimozione')
+            owner_receipt['cleanup'] = 'PASS'
+        except (OSError, ValueError, SmokeFailure, SystemExit, subprocess.TimeoutExpired) as error:
+            owner_receipt['cleanup'] = 'FAIL'
+            print(f'FAIL: rilascio del simulatore non verificato ({type(error).__name__})', flush=True)
+    output = Path('build/task054/ios-shell-owner.json')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with output.open('x') as stream:
+        json.dump(owner_receipt, stream, indent=2)
+        stream.write('\n')
 
 if primary_failure is not None:
+    if isinstance(primary_failure, SmokeFailure):
+        print(f'FAIL: {primary_failure}', flush=True)
+        raise SystemExit(primary_failure.code)
     raise primary_failure
-if capture_visual and cleanup_failed:
+if owner_receipt['cleanup'] != 'PASS':
     raise SystemExit(1)
 PY

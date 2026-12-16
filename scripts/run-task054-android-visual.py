@@ -435,9 +435,7 @@ class AndroidVisualRunner:
         self.wait_ready('adb-online', 60, target + ['get-state'],
             lambda text: text == 'device')
         self.phase = 'device-identity'
-        _, name = self.command(target + ['emu', 'avd', 'name'], 10)
-        if name.splitlines()[0:1] != [self.avd_name]:
-            raise Failure(self.phase, 2, 'seriale non associato al proprio AVD')
+        self.verify_owned_device(adb, 10)
         self.wait_ready('android-boot', 120,
             target + ['shell', 'getprop', 'sys.boot_completed'],
             lambda text: text == '1')
@@ -450,6 +448,13 @@ class AndroidVisualRunner:
             raise Failure(self.phase, 2, 'API/ABI del device differenti dal contratto')
         self.command(target + ['shell', 'input', 'keyevent', '82'], 10)
         return adb
+
+    def verify_owned_device(self, adb, timeout):
+        if self.serial is None or self.emulator is None or self.emulator.poll() is not None:
+            raise Failure(self.phase, 2, 'emulatore proprio non attivo')
+        _, name = self.command([str(adb), '-s', self.serial, 'emu', 'avd', 'name'], timeout)
+        if name.splitlines()[0:1] != [self.avd_name] or self.emulator.poll() is not None:
+            raise Failure(self.phase, 2, 'seriale non associato al proprio AVD attivo')
 
     def preflight_visual_host(self):
         # Lo stesso gate read-only originale deve precedere anche la nuova build.
@@ -542,6 +547,12 @@ class AndroidVisualRunner:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise Failure(self.phase, 124, 'budget visuale esaurito prima del trasferimento')
+        self.phase = 'capture-device-identity'
+        self.verify_owned_device(adb, min(10, remaining))
+        self.phase = 'capture-completeness'
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Failure(self.phase, 124, 'budget visuale esaurito alla verifica del device')
         with tempfile.TemporaryDirectory(prefix='.flutter-frames-', dir=visual_output.parent) as spool:
             archive = Path(spool) / 'frames.tar'
             staged = Path(spool) / 'visual'
@@ -551,7 +562,11 @@ class AndroidVisualRunner:
                     'com.xniw.clientmerchandisecontrol', 'tar', '-cf', '-',
                     '-C', 'cache/task054-flutter-frames', '.'], min(25, remaining),
                     capture=False, stdout_file=output)
+            if self.emulator.poll() is not None:
+                raise Failure(self.phase, 2, 'emulatore proprio terminato durante il trasferimento')
             stage_visual_frames(archive, manifest, staged)
+            if time.monotonic() >= deadline:
+                raise Failure(self.phase, 124, 'budget visuale esaurito prima della pubblicazione')
             staged.rename(visual_output)
         self.capture_count = len(manifest)
         self.capture_manifest = receipt

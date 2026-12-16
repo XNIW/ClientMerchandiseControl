@@ -79,6 +79,9 @@ class AndroidVisualRunnerTest(unittest.TestCase):
             owned_paths = []
             sdk_installed = []
             image = b'\x89PNG\r\n\x1a\ntransport fixture'
+            monotonic = time.monotonic
+            offset = 0
+            stage_frames = MODULE.stage_visual_frames
             manifest = [{'screenshotName': f'{index:02d}-fake', 'byteLength': len(image),
                          'sha256': hashlib.sha256(image).hexdigest()}
                         for index in range(1, capture_count + 1)]
@@ -116,7 +119,9 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 elif 'get-state' in arguments:
                     output = 'device'
                 elif arguments[-3:] == ['emu', 'avd', 'name']:
-                    output = ('foreign-avd' if foreign else runner.avd_name) + '\nOK'
+                    transfer_mismatch = (phase == 'capture-device-identity'
+                                         and archive_fault == 'foreign-avd')
+                    output = ('foreign-avd' if foreign or transfer_mismatch else runner.avd_name) + '\nOK'
                 elif arguments[-1] == 'sys.boot_completed':
                     output = '1'
                 elif arguments[-3:] == ['pm', 'path', 'android']:
@@ -135,6 +140,8 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                     if archive_fault != 'no-ack':
                         (captures.parent / 'android-visual-driver.json').write_text(
                             json.dumps({'screenshots': manifest, 'responseBytes': 20000}))
+                    if archive_fault == 'emulator-exited':
+                        emulator.poll.return_value = 0
                 elif 'exec-out' in arguments and not child.returncode:
                     self.assertEqual(arguments[1:4], ['-s', runner.serial, 'exec-out'])
                     with tarfile.open(fileobj=kwargs['stdout'], mode='w') as archive:
@@ -160,12 +167,20 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 child.communicate.return_value = (output, None)
                 return child
 
+            def stage(*arguments):
+                nonlocal offset
+                stage_frames(*arguments)
+                if archive_fault == 'late-validation':
+                    offset = 900
+
             with patch.object(MODULE.platform, 'system', return_value='Linux'), \
                  patch.object(MODULE.platform, 'machine', return_value='x86_64'), \
                  patch.object(MODULE.os, 'access', side_effect=executable), \
                  patch.object(MODULE.socket, 'socket') as socket_type, \
                  patch.object(MODULE, 'owned_group_has_live_members', return_value=False), \
                  patch.object(MODULE.subprocess, 'Popen', side_effect=process), \
+                 patch.object(MODULE.time, 'monotonic', side_effect=lambda: monotonic() + offset), \
+                 patch.object(MODULE, 'stage_visual_frames', side_effect=stage), \
                  patch.object(MODULE.os, 'killpg') as kill:
                 def stopped(group, sig):
                     if group == emulator.pid:
@@ -237,6 +252,24 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 self.assertEqual(receipt['cleanup'], 'PASS')
                 self.assertIsNone(receipt['capture_manifest'])
                 self.assertEqual(any('exec-out' in args for args in calls), fault != 'no-ack')
+
+    def test_archive_transfer_rechecks_the_running_owned_avd(self):
+        for fault in ('foreign-avd', 'emulator-exited'):
+            with self.subTest(fault=fault):
+                code, calls, _, _, receipt, _ = self.execute(archive_fault=fault)
+                self.assertEqual(code, 2)
+                self.assertEqual(receipt['failed_phase'], 'capture-device-identity')
+                self.assertEqual(receipt['declared_capture_count'], 137)
+                self.assertEqual(receipt['capture_count'], 0)
+                self.assertFalse(any('exec-out' in args for args in calls))
+
+    def test_deadline_during_validation_cannot_publish_complete_corpus(self):
+        code, calls, _, _, receipt, _ = self.execute(archive_fault='late-validation')
+        self.assertEqual(code, 124)
+        self.assertEqual(receipt['failed_phase'], 'capture-completeness')
+        self.assertEqual(receipt['declared_capture_count'], 137)
+        self.assertEqual(receipt['capture_count'], 0)
+        self.assertTrue(any('exec-out' in args for args in calls))
 
     def test_capture_failure_and_cleanup_failure_preserve_primary_code(self):
         for observed, state, normalized in (

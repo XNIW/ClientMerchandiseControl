@@ -136,6 +136,8 @@ class StartupDiagnosticsTest(unittest.TestCase):
             with patch.object(runner, 'preflight_visual_host'), \
                  patch.object(runner, 'build_fixture_binary'), \
                  patch.object(runner, 'prepare_device', return_value='/owned/adb'), \
+                 patch.object(runner, 'prepare_visual_vm', return_value=(
+                     'http://127.0.0.1:1234/fixture=/', None)), \
                  patch.object(runner, 'command', side_effect=[primary, RuntimeError('SECRET')]), \
                  patch.object(module.time, 'monotonic', return_value=10):
                 with self.assertRaises(module.Failure) as observed:

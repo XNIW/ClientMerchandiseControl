@@ -77,8 +77,12 @@ class VisualPrebuiltTest(unittest.TestCase):
             with patch.object(runner, 'preflight_visual_host'), \
                  patch.object(runner, 'command', side_effect=command), \
                  patch.object(runner, 'prepare_device', side_effect=prepare), \
+                 patch.object(runner, 'prepare_visual_vm', return_value=(
+                    'http://127.0.0.1:1234/fixture=/', {'uid': 10123, 'apk_sha256': digest})), \
+                 patch.object(runner, 'attest_visual_terminal',
+                    side_effect=lambda adb, *_args: runner.attest_fixture_installed(adb)), \
                  patch.object(runner, 'collect_visual_frames', side_effect=collect), \
-                 patch.object(M.time, 'monotonic', side_effect=[0, 10, 20]):
+                 patch.object(M.time, 'monotonic', side_effect=[0, 10, 20, 20]):
                 runner.execute()
             self.assertEqual(sequence, ['build', 'boot', 'drive', 'collect'])
             self.assertEqual(runner.installed_fixture, {'uid': 10123, 'apk_sha256': digest})
@@ -153,6 +157,25 @@ class VisualPrebuiltTest(unittest.TestCase):
             'CMC_TASK054_VISUAL_APK': str(binary),
             'CMC_TASK054_VISUAL_APK_SHA256': hashlib.sha256(b'fixture').hexdigest(),
             'CMC_TASK054_VISUAL_TIMEOUT_SECONDS': '725'}
+
+    def test_owned_vm_driver_uses_pinned_dart_and_keeps_auth_out_of_argv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = self.context(root)
+            environment.update(FLUTTER_ROOT='/fixture/flutter', CMC_ANDROID_VISUAL_VM_PID='2640',
+                VM_SERVICE_URL='http://127.0.0.1:1234/fixture=/', CMC_ANDROID_VISUAL_SPOOL='true')
+            code, commands, waits = self.shell(root, environment)
+            self.assertEqual(code, 0)
+            self.assertEqual(waits, [725])
+            self.assertEqual(commands, [['/fixture/flutter/bin/dart',
+                '--packages=.dart_tool/package_config.json', 'test_driver/task054_visual.dart']])
+            for entry in ('VM_SERVICE_URL', 'CMC_ANDROID_VISUAL_VM_PID',
+                          'CMC_ANDROID_VISUAL_SPOOL', 'CMC_TASK054_VISUAL_APK'):
+                with self.subTest(entry=entry):
+                    invalid = {name: value for name, value in environment.items() if name != entry}
+                    code, commands, _ = self.shell(root, invalid)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(commands, [])
 
     def test_drive_receives_same_prebuilt_apk_os_defines_and_remaining_budget(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -2,14 +2,16 @@
 """Unit runner: failure chiusa e singolo APK. Nessuna prova runtime Android."""
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location('journal_runner',
     Path(__file__).with_name('run-address-journal-android.py'))
@@ -48,6 +50,7 @@ class JournalRunnerTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         runner = M.AddressJournalRunner(directory.name)
+        runner.environment = {}
         runner.serial = 'emulator-5554'
         runner.run_id = RUN_ID
         apk = Path(directory.name) / 'build/app/outputs/flutter-apk/app-debug.apk'
@@ -198,28 +201,66 @@ with patch.object(runner, 'service_uri', return_value='http://127.0.0.1:1234/fix
                 self.assertNotEqual(receipt['restart'], 'PASS')
 
     def test_visual_runner_still_prepares_before_capture_and_requires_137(self):
-        with tempfile.TemporaryDirectory() as directory:
-            runner = M.OWNED.AndroidVisualRunner(directory)
-            visual = Path(directory) / 'visual'
-            visual.mkdir()
-            for number in range(137):
-                (visual / f'{number}.png').touch()
-            runner.environment['CMC_VISUAL_OUTPUT_DIR'] = str(visual)
-            runner.serial = 'emulator-5554'
-            sequence = []
-            with patch.object(runner, 'preflight_visual_host', side_effect=lambda:
-                    sequence.append('preflight')), \
-                 patch.object(runner, 'build_fixture_binary', side_effect=lambda:
-                    sequence.append('build')), \
-                 patch.object(runner, 'prepare_device', side_effect=lambda:
-                    sequence.append('prepare') or Path('/owned/adb')), \
-                 patch.object(runner, 'command', side_effect=lambda *_args, **_kwargs:
-                    sequence.append('capture') or (0, '')), \
-                 patch.object(runner, 'attest_fixture_installed', side_effect=lambda _adb:
-                    sequence.append('attest')):
-                runner.execute()
-            self.assertEqual(sequence, ['preflight', 'build', 'prepare', 'capture', 'attest'])
-            self.assertEqual(runner.capture_count, 137)
+        for count in (137, 136):
+            with self.subTest(count=count), tempfile.TemporaryDirectory() as directory:
+                runner = M.OWNED.AndroidVisualRunner(directory)
+                visual = Path(directory) / 'visual'
+                runner.environment = {'CMC_VISUAL_OUTPUT_DIR': str(visual)}
+                runner.serial = 'emulator-5554'
+                runner.emulator = Mock()
+                runner.emulator.poll.return_value = None
+                sequence = []
+                frame = b'\x89PNG\r\n\x1a\ntransport fixture'
+                manifest = [dict(screenshotName=f'{index:02d}-fixture',
+                    byteLength=len(frame), sha256=hashlib.sha256(frame).hexdigest())
+                    for index in range(1, count + 1)]
+
+                def build():
+                    sequence.append('build')
+                    runner.environment['CMC_TASK054_VISUAL_TIMEOUT_SECONDS'] = '900'
+
+                def command(args, _timeout, **kwargs):
+                    if args[:2] == ['bash', 'scripts/test-task054-visual.sh']:
+                        sequence.append('capture')
+                        self.assertEqual(runner.environment['CMC_ANDROID_VISUAL_SPOOL'], 'true')
+                        receipt = visual.parent / 'android-visual-driver.json'
+                        receipt.write_text(json.dumps({'screenshots': manifest, 'responseBytes': 20000}))
+                        return (0, '')
+                    self.assertEqual(args[:3], ['/owned/adb', '-s', runner.serial])
+                    if args[3:] == ['emu', 'avd', 'name']:
+                        sequence.append('verify-device')
+                        return (0, runner.avd_name + '\nOK')
+                    self.assertEqual(args[3:5], ['exec-out', 'run-as'])
+                    sequence.append('export')
+                    with tarfile.open(fileobj=kwargs['stdout_file'], mode='w') as archive:
+                        for item in manifest:
+                            entry = tarfile.TarInfo(item['screenshotName'] + '.png')
+                            entry.size = len(frame)
+                            archive.addfile(entry, io.BytesIO(frame))
+                    return (0, '')
+
+                expected_order = ['preflight', 'build', 'prepare', 'capture', 'attest']
+                with patch.object(runner, 'preflight_visual_host', side_effect=lambda:
+                        sequence.append('preflight')), \
+                     patch.object(runner, 'build_fixture_binary', side_effect=build), \
+                     patch.object(runner, 'prepare_device', side_effect=lambda:
+                        sequence.append('prepare') or Path('/owned/adb')), \
+                     patch.object(runner, 'command', side_effect=command), \
+                     patch.object(runner, 'attest_fixture_installed', side_effect=lambda _adb:
+                        sequence.append('attest')):
+                    if count == 137:
+                        runner.execute()
+                        expected_order += ['verify-device', 'export']
+                        self.assertEqual(runner.capture_count, 137)
+                        self.assertEqual(len(list(visual.glob('*.png'))), 137)
+                    else:
+                        with self.assertRaises(M.Failure) as failure:
+                            runner.execute()
+                        self.assertEqual(failure.exception.phase, 'capture-completeness')
+                        self.assertEqual(runner.capture_count, 0)
+                        self.assertFalse(visual.exists())
+                self.assertEqual(runner.declared_capture_count, count)
+                self.assertEqual(sequence, expected_order)
 
 
 if __name__ == '__main__':

@@ -48,8 +48,11 @@ def bundle_digest(bundle):
 class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
     # La base fornisce esclusivamente command() e cleanup dei PGID propri;
     # execute/cleanup Android non sono mai chiamati.
-    def __init__(self, repository, owner_receipt):
+    fixture_name = 'journal'
+
+    def __init__(self, repository, owner_receipt, expected_device=None):
         super().__init__(repository)
+        self.expected_device = expected_device
         self.owner = IOS.IosOwnedRunner(owner_receipt)
         # Anche l'inventory owner deve usare lo stesso handler/cleanup dei PGID.
         # Prepare e cleanup Simulator esterni conservano il proprio lifecycle.
@@ -75,6 +78,8 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         if not record.get('ready') or record.get('cleanup') != 'NOT_RUN' or record.get('processCleanupFailed'):
             raise Failure(self.phase, 2, 'receipt iOS non pronta')
         self.serial = record['device']
+        if self.expected_device is not None and self.serial.lower() != self.expected_device.lower():
+            raise Failure(self.phase, 2, 'UUID fixture diverso dal device proprio richiesto')
         self.owner.check_device(self.serial, ready=True, owned=True)
 
     def simctl(self, arguments, timeout=30, *, check=True):
@@ -111,7 +116,7 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
     def launch(self, phase):
         self.check_owner()
         self.current_probe = phase
-        self.phase = 'journal-' + phase + '-launch'
+        self.phase = f'{self.fixture_name}-{phase}-launch'
         stdout, stderr = [self.private / f'{phase}.{stream}' for stream in ('stdout', 'stderr')]
         for path in (stdout, stderr):
             path.touch(mode=0o600, exist_ok=False)
@@ -173,8 +178,7 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         self.results[phase] = ANDROID.validate_receipt(data, phase, self.run_id, process_id, seed_pid)
         self.attest_pid(process_id)
 
-    def stop_seed(self, process_id):
-        self.phase = 'journal-seed-terminate'
+    def terminate_fixture(self, process_id):
         self.check_owner()
         self.attest_pid(process_id)
         # Comando documentato limitato a bundle + UDID attestati, mai kill PID grezzo.
@@ -183,12 +187,26 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         while time.monotonic() < deadline:
             code, state = self.command(['ps', '-p', str(process_id), '-o', 'stat='], 5, check=False)
             if code == 1 and not state or code == 0 and state.startswith('Z'):
-                self.results['seed_terminated'] = 'PASS'
                 return
             if code not in (0, 1):
                 raise Failure(self.phase, 1, 'stato PID non verificabile')
             time.sleep(0.1)
-        raise Failure(self.phase, 124, 'processo seed ancora attivo')
+        raise Failure(self.phase, 124, 'processo fixture ancora attivo')
+
+    def stop_seed(self, process_id):
+        self.phase = 'journal-seed-terminate'
+        self.terminate_fixture(process_id)
+        self.results['seed_terminated'] = 'PASS'
+
+    def require_fixture_absent(self):
+        _, inventory = self.simctl(['listapps', self.serial])
+        _, converted = self.command(['plutil', '-convert', 'json', '-o', '-', '--', '-'],
+            15, input_text=inventory)
+        apps = json.loads(converted)
+        if not isinstance(apps, dict):
+            raise Failure(self.phase, 1, 'inventario app non valido')
+        if ANDROID.PACKAGE in apps:
+            raise Failure(self.phase, 1, 'package già presente; nessuna reinstallazione')
 
     def execute(self):
         self.check_owner()
@@ -206,14 +224,7 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
             '--dart-define=ADDRESS_JOURNAL_IOS_SIMULATOR=true'], 600)
         app = self.repository / 'build/ios/iphonesimulator/Runner.app'
         self.phase = 'journal-install-once'
-        _, inventory = self.simctl(['listapps', self.serial])
-        _, converted = self.command(['plutil', '-convert', 'json', '-o', '-', '--', '-'],
-            15, input_text=inventory)
-        apps = json.loads(converted)
-        if not isinstance(apps, dict):
-            raise Failure(self.phase, 1, 'inventario app non valido')
-        if ANDROID.PACKAGE in apps:
-            raise Failure(self.phase, 1, 'package già presente; nessuna reinstallazione')
+        self.require_fixture_absent()
         self.simctl(['install', self.serial, str(app)], 60)
         identity = self.identity()
         if identity['bundle_sha256'] != bundle_digest(app):

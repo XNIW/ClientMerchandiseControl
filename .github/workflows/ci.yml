@@ -239,6 +239,8 @@ jobs:
         run: flutter pub get --enforce-lockfile
       - name: Compare checkout and tracking goldens (required macOS surface)
         run: flutter test --plain-name golden test/features/checkout/presentation/checkout_screen_test.dart test/features/orders/presentation/customer_orders_screen_test.dart
+      - name: Validate native iOS smoke receipt boundaries
+        run: PYTHONDONTWRITEBYTECODE=1 python3 scripts/test-ios-shell-smoke-file.py
 
       - name: Prepare one owned iOS Simulator for smoke and visual
         id: ios_owned
@@ -259,9 +261,9 @@ jobs:
 
       - name: Smoke iOS on the declared deployment target
         run: >-
-          bash scripts/test-ios-shell-smoke.sh
+          python3 scripts/run-ios-shell-smoke-file.py
           --device "${{ steps.ios_owned.outputs.device_id }}"
-          --receipt build/task054/ios-owned-receipt.json
+          --owner-receipt build/task054/ios-owned-receipt.json
 
       - name: Capture commerce UI with synthetic fixtures on iOS
         id: ios_visual
@@ -303,6 +305,7 @@ jobs:
             build/task054/ios-owned-receipt.json
             build/task054/ios-owned-receipt.processes.jsonl
             build/task054/ios-visual-step-result.json
+            build/task054/ios-shell-smoke/runner.json
             test/features/checkout/presentation/failures/*.png
             test/features/orders/presentation/failures/*.png
           if-no-files-found: warn

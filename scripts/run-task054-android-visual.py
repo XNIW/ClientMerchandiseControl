@@ -35,8 +35,7 @@ class Failure(Exception):
         self.code = code
 
 
-def stage_visual_frames(archive, manifest, directory):
-    """Verifica il corpus Flutter dall'APK installato prima di pubblicarlo."""
+def validate_visual_manifest(manifest):
     expected = {}
     for index, frame in enumerate(manifest, start=1):
         if (not isinstance(frame, dict) or set(frame) != {'screenshotName', 'byteLength', 'sha256'}
@@ -47,7 +46,11 @@ def stage_visual_frames(archive, manifest, directory):
                 or not re.fullmatch(r'[0-9a-f]{64}', frame['sha256'])):
             raise Failure('capture-completeness', 1, 'voce manifest Flutter non valida')
         expected[frame['screenshotName'] + '.png'] = frame
+    return expected
 
+
+def stage_visual_frames(archive, expected, directory):
+    """Verifica il corpus Flutter dall'APK installato prima di pubblicarlo."""
     try:
         with tarfile.open(archive, 'r:') as frames:
             for entry in frames:
@@ -752,6 +755,8 @@ class AndroidVisualRunner:
         self.declared_capture_count = len(manifest)
         if self.declared_capture_count != 137:
             raise Failure(self.phase, 1, 'attesi 137 frame nella risposta Flutter')
+        expected = validate_visual_manifest(manifest)
+        minimum_payload_bytes = sum(frame['byteLength'] for frame in expected.values())
 
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -764,10 +769,10 @@ class AndroidVisualRunner:
             staged.mkdir()
             transfer_deadline = min(deadline, time.monotonic() + 25)
             code = self.transfer_visual_archive(adb, archive, transfer_deadline)
-            if (code == 255 and self.capture_archive['byte_count'] > 0
+            if (code == 255 and 0 < self.capture_archive['byte_count'] < minimum_payload_bytes
                     and time.monotonic() < transfer_deadline):
                 # The shell client uses 255 for a missing exit packet as well.
-                # Recover only a partially delivered stream from the same app.
+                # Fewer bytes than the PNG payload proves an incomplete plain tar.
                 self.attest_archive_retry_identity(adb, transfer_deadline)
                 archive = Path(spool) / 'frames-recovered.tar'
                 code = self.transfer_visual_archive(adb, archive, transfer_deadline)
@@ -777,7 +782,7 @@ class AndroidVisualRunner:
             if self.emulator.poll() is not None:
                 raise Failure(self.phase, 2, 'emulatore proprio terminato durante il trasferimento')
             self.phase = 'capture-completeness'
-            stage_visual_frames(archive, manifest, staged)
+            stage_visual_frames(archive, expected, staged)
             self.capture_archive['verified'] = True
             self.attest_visual_os_frames(visual_output.parent / 'os-visual', manifest)
             if time.monotonic() >= deadline:

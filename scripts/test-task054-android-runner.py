@@ -90,6 +90,8 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                          'byteLength': len(image),
                          'sha256': hashlib.sha256(image).hexdigest()}
                         for index in range(1, capture_count + 1)]
+            if archive_fault == 'malformed-manifest':
+                manifest[0]['byteLength'] = True
 
             def executable(path, _mode):
                 if str(path) == '/fake/sdk/emulator/emulator':
@@ -209,8 +211,15 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                             archive.addfile(entry, io.BytesIO(data))
                     if archive_fault == 'adb-disconnect':
                         kwargs['stdout'].truncate(0)
-                    if archive_fault in ('truncated-tar', 'tar-timeout') or (
-                            retry and (first or archive_fault == 'retry-second-disconnect')):
+                    elif first and archive_fault in (
+                            'retry-at-payload-bound', 'retry-below-payload-bound'):
+                        minimum = len(image) * capture_count
+                        if archive_fault == 'retry-below-payload-bound':
+                            minimum -= 1
+                        kwargs['stdout'].truncate(minimum)
+                    elif archive_fault in ('truncated-tar', 'tar-timeout') or (
+                            retry and (first and archive_fault != 'retry-complete-archive'
+                                       or archive_fault == 'retry-second-disconnect')):
                         kwargs['stdout'].truncate(520)
                     kwargs['stdout'].flush()
                     # The former exec-out client loses the remote exit status even
@@ -386,6 +395,45 @@ class AndroidVisualRunnerTest(unittest.TestCase):
         self.assertEqual(receipt['capture_count'], 137)
         self.assertEqual(receipt['os_capture_count'], 4)
         self.assertEqual(receipt['cleanup'], 'PASS')
+
+    def test_complete_tar_with_remote_exit_255_never_starts_recovery(self):
+        code, calls, _, _, receipt, _ = self.execute(archive_fault='retry-complete-archive')
+        self.assertEqual(code, 255)
+        self.assertEqual(receipt['failed_phase'], 'capture-transport')
+        self.assertEqual(receipt['capture_count'], 0)
+        self.assertEqual(receipt['cleanup'], 'PASS')
+        self.assertEqual(sum('tar' in args and 'run-as' in args for args in calls), 1)
+        self.assertEqual(len(receipt['capture_archive_attempts']), 1)
+        self.assertEqual(receipt['capture_archive']['exit_code'], 255)
+        self.assertGreater(receipt['capture_archive']['byte_count'], 137 * 512)
+        self.assertFalse(receipt['capture_archive']['verified'])
+
+    def test_only_stream_strictly_below_manifest_payload_size_can_recover(self):
+        received = {}
+        for fault, expected, transfers in (('retry-at-payload-bound', 255, 1),
+                ('retry-below-payload-bound', 0, 2)):
+            with self.subTest(fault=fault):
+                code, calls, _, _, receipt, _ = self.execute(archive_fault=fault)
+                receipt_first = receipt['capture_archive_attempts'][0]
+                received[fault] = receipt_first['byte_count']
+                self.assertEqual(code, expected)
+                self.assertEqual(sum('tar' in args and 'run-as' in args for args in calls),
+                    transfers)
+                self.assertEqual(len(receipt['capture_archive_attempts']), transfers)
+                self.assertEqual(receipt_first['exit_code'], 255)
+                self.assertFalse(receipt_first['verified'])
+                self.assertEqual(receipt['capture_count'], 137 if transfers == 2 else 0)
+        self.assertEqual(received['retry-at-payload-bound'],
+            received['retry-below-payload-bound'] + 1)
+
+    def test_malformed_manifest_never_starts_transport_or_recovery(self):
+        code, calls, _, _, receipt, _ = self.execute(archive_fault='malformed-manifest')
+        self.assertEqual(code, 1)
+        self.assertEqual(receipt['failed_phase'], 'capture-completeness')
+        self.assertEqual(receipt['declared_capture_count'], 137)
+        self.assertEqual(receipt['capture_archive_attempts'], [])
+        self.assertIsNone(receipt['capture_archive'])
+        self.assertFalse(any('tar' in args and 'run-as' in args for args in calls))
 
     def test_recovery_stops_at_second_disconnect_or_validation_failure(self):
         for fault, phase, expected in (('retry-second-disconnect', 'capture-transport', 255),

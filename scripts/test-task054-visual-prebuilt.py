@@ -169,7 +169,8 @@ class VisualPrebuiltTest(unittest.TestCase):
             self.assertEqual(waits, [725])
             self.assertEqual(commands, [['/fixture/flutter/bin/dart',
                 '--packages=.dart_tool/package_config.json', 'test_driver/task054_visual.dart']])
-            for entry in ('VM_SERVICE_URL', 'CMC_ANDROID_VISUAL_SPOOL', 'CMC_TASK054_VISUAL_APK'):
+            for entry in ('VM_SERVICE_URL', 'CMC_ANDROID_VISUAL_VM_PID',
+                          'CMC_ANDROID_VISUAL_SPOOL', 'CMC_TASK054_VISUAL_APK'):
                 with self.subTest(entry=entry):
                     invalid = {name: value for name, value in environment.items() if name != entry}
                     code, commands, _ = self.shell(root, invalid)

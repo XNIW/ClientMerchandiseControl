@@ -273,6 +273,7 @@ class AndroidVisualRunner:
         self.build_before_emulator = False
         self.startup_diagnostics = None
         self.visual_forward = None
+        self.visual_forward_attempt = None
         self.visual_vm_pid = None
         self.application_tests = None
         self.os_capture_count = 0
@@ -594,23 +595,46 @@ class AndroidVisualRunner:
         _, current = self.command(pid_args, remaining(5))
         if current != pid:
             raise Failure(self.phase, 2, 'PID visuale cambiato prima del forward')
+        remote = 'tcp:' + guest_port
+        prior_ports = {local for _, local, _ in self.visual_forward_rows(str(adb), self.serial, remaining(5))}
+        self.visual_forward_attempt = (str(adb), self.serial, remote, prior_ports)
         _, host_port = self.command(target + ['forward', '--no-rebind', 'tcp:0',
-            'tcp:' + guest_port], remaining(10))
+            remote], remaining(10))
         if re.fullmatch(r'[1-9][0-9]{0,4}', host_port) is None or int(host_port) > 65535:
             raise Failure(self.phase, 2, 'porta del forward visuale non verificabile')
-        self.visual_forward = (str(adb), self.serial, 'tcp:' + host_port, 'tcp:' + guest_port)
+        local = 'tcp:' + host_port
+        if local in prior_ports:
+            raise Failure(self.phase, 2, 'porta del forward visuale già presente')
+        self.visual_forward = (str(adb), self.serial, local, remote)
         if self.visual_forward_mapping(remaining(5)) is not True:
             raise Failure(self.phase, 2, 'mapping visuale non associato al seriale proprio')
         return f'http://127.0.0.1:{host_port}/{auth_path}/', launch_identity
 
+    def visual_forward_rows(self, adb, serial, timeout):
+        _, output = self.command([adb, '-s', serial, 'forward', '--list'], timeout)
+        rows = [line.split() for line in output.splitlines() if line.strip()]
+        if any(len(row) != 3 for row in rows):
+            raise Failure(self.phase, 2, 'inventario forward non verificabile')
+        return rows
+
     def visual_forward_mapping(self, timeout):
         adb, serial, local, remote = self.visual_forward
-        _, output = self.command([adb, '-s', serial, 'forward', '--list'], timeout)
-        rows = (line.split() for line in output.splitlines())
-        matches = [row for row in rows if len(row) >= 2 and row[1] == local]
+        matches = [row for row in self.visual_forward_rows(adb, serial, timeout) if row[1] == local]
         if not matches:
             return None
         return matches == [[serial, local, remote]]
+
+    def recover_visual_forward(self):
+        # ADB può creare la tupla prima che il caller riceva la porta allocata.
+        adb, serial, remote, prior_ports = self.visual_forward_attempt
+        matches = [local for owner, local, guest in self.visual_forward_rows(adb, serial, 5)
+                   if owner == serial and guest == remote and local not in prior_ports]
+        if not matches:
+            return
+        if (len(matches) != 1 or re.fullmatch(r'tcp:[1-9][0-9]{0,4}', matches[0]) is None or
+                int(matches[0][4:]) > 65535):
+            raise Failure(self.phase, 2, 'forward di risposta persa ambiguo; nessuna rimozione')
+        self.visual_forward = (adb, serial, matches[0], remote)
 
     def visual_flutter_log(self, adb):
         return [str(adb), '-s', self.serial, 'logcat', '-d', '--pid',
@@ -762,17 +786,20 @@ class AndroidVisualRunner:
             if isinstance(error, Failure) and error.phase == 'signal' and deferred_signal is None:
                 deferred_signal = error
 
-        if self.visual_forward is not None:
+        if self.visual_forward_attempt is not None:
             self.phase = 'visual-vm-forward-cleanup'
-            adb, serial, local, _ = self.visual_forward
             try:
-                mapping = self.visual_forward_mapping(5)
-                if mapping is False:
-                    raise Failure(self.phase, 2, 'forward visuale sostituito; nessuna rimozione')
-                if mapping is True:
-                    self.command([adb, '-s', serial, 'forward', '--remove', local], 5)
-                    if self.visual_forward_mapping(5) is not None:
-                        raise Failure(self.phase, 2, 'forward visuale ancora presente')
+                if self.visual_forward is None:
+                    self.recover_visual_forward()
+                if self.visual_forward is not None:
+                    adb, serial, local, _ = self.visual_forward
+                    mapping = self.visual_forward_mapping(5)
+                    if mapping is False:
+                        raise Failure(self.phase, 2, 'forward visuale sostituito; nessuna rimozione')
+                    if mapping is True:
+                        self.command([adb, '-s', serial, 'forward', '--remove', local], 5)
+                        if self.visual_forward_mapping(5) is not None:
+                            raise Failure(self.phase, 2, 'forward visuale ancora presente')
             except BaseException as error:
                 record(error, 'visual-forward')
         if self.emulator is not None:

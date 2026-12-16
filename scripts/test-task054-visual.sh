@@ -124,6 +124,12 @@ try:
     expected_digest = os.environ.get('CMC_TASK054_VISUAL_APK_SHA256')
     budget = os.environ.get('CMC_TASK054_VISUAL_TIMEOUT_SECONDS')
     owned_vm_pid = os.environ.get('CMC_ANDROID_VISUAL_VM_PID')
+    android_spool = os.environ.get('CMC_ANDROID_VISUAL_SPOOL') == 'true'
+    if (android_spool or owned_vm_pid is not None) and (
+            not android_spool or selection != 'full' or not prebuilt or
+            not re.fullmatch(r'[1-9][0-9]{0,9}', owned_vm_pid or '') or
+            not os.environ.get('VM_SERVICE_URL')):
+        raise SystemExit('FAIL: contesto VM visuale propria incompleto')
     drive_timeout = 900
     if prebuilt or expected_digest or budget:
         if (not prebuilt or not expected_digest or not budget or owns_device or
@@ -149,11 +155,7 @@ try:
              '--target=integration_test/task054_visual_flow_test.dart', '-d', device,
              '--dart-define=CMC_VISUAL_CAPTURE=true',
              '--dart-define=CMC_OS_FRAME_CAPTURE=' + str(os_capture).lower()]
-        if owned_vm_pid is not None:
-            if (not prebuilt or not re.fullmatch(r'[1-9][0-9]*', owned_vm_pid) or
-                    not os.environ.get('VM_SERVICE_URL') or
-                    os.environ.get('CMC_ANDROID_VISUAL_SPOOL') != 'true'):
-                raise SystemExit('FAIL: contesto VM visuale propria incompleto')
+        if android_spool:
             command = [str(Path(os.environ['FLUTTER_ROOT']) / 'bin/dart'),
                        '--packages=.dart_tool/package_config.json', 'test_driver/task054_visual.dart']
         elif prebuilt:

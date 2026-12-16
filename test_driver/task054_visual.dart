@@ -18,11 +18,16 @@ Future<void> main() async {
   final device = Platform.environment['CMC_OS_FRAME_DEVICE'];
   final androidSpool =
       Platform.environment['CMC_ANDROID_VISUAL_SPOOL'] == 'true';
+  final ownedVmPid = Platform.environment['CMC_ANDROID_VISUAL_VM_PID'];
   if ((platform == null) != (device == null)) {
     throw StateError('BLOCKED: configurazione OS frame incompleta');
   }
-  if (androidSpool && platform != 'android') {
-    throw StateError('FAIL: spool visuale richiede Android');
+  if ((androidSpool || ownedVmPid != null) &&
+      (!androidSpool ||
+          platform != 'android' ||
+          ownedVmPid == null ||
+          (Platform.environment['VM_SERVICE_URL'] ?? '').isEmpty)) {
+    throw StateError('FAIL: contesto VM visuale propria incompleto');
   }
   final driver = await connectVisualDriver(platform);
   var driverClosed = false;
@@ -61,16 +66,24 @@ Future<void> main() async {
         },
         capture: (name) async {
           Process? capture;
+          final captureEnvironment = androidSpool
+              ? (Map.of(Platform.environment)..remove('VM_SERVICE_URL'))
+              : null;
           try {
-            capture = await Process.start('python3', <String>[
-              'scripts/capture-task054-os-frame.py',
-              '--name',
-              name,
-              '--platform',
-              platform,
-              '--device',
-              device,
-            ]);
+            capture = await Process.start(
+              'python3',
+              <String>[
+                'scripts/capture-task054-os-frame.py',
+                '--name',
+                name,
+                '--platform',
+                platform,
+                '--device',
+                device,
+              ],
+              environment: captureEnvironment,
+              includeParentEnvironment: !androidSpool,
+            );
             capture.stdout.listen(stdout.add);
             capture.stderr.listen(stderr.add);
             return await capture.exitCode.timeout(
@@ -152,12 +165,11 @@ Future<void> main() async {
       await driver.close().timeout(const Duration(seconds: 5));
       driverClosed = true;
       final receipt = File('${output.parent.path}/android-visual-driver.json');
-      final expectedPid = Platform.environment['CMC_ANDROID_VISUAL_VM_PID'];
       final temporary = await File('${receipt.path}.tmp').writeAsString(
         jsonEncode(<String, Object>{
           'screenshots': screenshots,
           'responseBytes': utf8.encode(payload).length,
-          if (expectedPid != null) 'vmPid': int.parse(expectedPid),
+          'vmPid': int.parse(ownedVmPid!),
         }),
         flush: true,
       );
@@ -247,16 +259,20 @@ Future<FlutterDriver> connectOwnedAndroidVisualDriver(
   final originalConnect = vmServiceConnectFunction;
   final originalLog = driverLog;
   Future<void> Function()? disposeOwnedConnection;
+  Future<void>? pendingDisposal;
   var connectActive = true;
 
-  Future<void> closeFailedConnection() async {
+  Future<void> closeFailedConnection() {
     final dispose = disposeOwnedConnection;
     disposeOwnedConnection = null;
-    try {
-      await dispose?.call().timeout(const Duration(seconds: 1));
-    } on Object {
-      stderr.writeln('FAIL: cleanup connessione VM Android');
-    }
+    if (dispose == null) return pendingDisposal ?? Future<void>.value();
+    return pendingDisposal = () async {
+      try {
+        await dispose().timeout(const Duration(seconds: 1));
+      } on Object {
+        stderr.writeln('FAIL: cleanup connessione VM Android');
+      }
+    }();
   }
 
   vmServiceConnectFunction = (url, headers) async {
@@ -267,6 +283,10 @@ Future<FlutterDriver> connectOwnedAndroidVisualDriver(
       throw StateError('FAIL: connessione VM dopo il timeout');
     }
     final vm = await service.getVM();
+    if (!connectActive) {
+      await closeFailedConnection();
+      throw StateError('FAIL: risposta VM dopo il timeout');
+    }
     if (vm.pid != expectedPid) {
       stderr.writeln('FAIL: PID VM diverso dal processo Android proprio');
       throw StateError('FAIL: identità VM Android');
@@ -289,10 +309,21 @@ Future<FlutterDriver> connectOwnedAndroidVisualDriver(
         Platform.environment['CMC_TASK054_VISUAL_APK_SHA256'] ?? '',
         uri,
       ),
-      connect: (remaining) => FlutterDriver.connect(
-        dartVmServiceUrl: uri.toString(),
-        logCommunicationToFile: false,
-      ).timeout(remaining),
+      connect: (remaining) =>
+          VMServiceFlutterDriver.connect(
+            dartVmServiceUrl: uri.toString(),
+            logCommunicationToFile: false,
+          ).timeout(
+            remaining,
+            onTimeout: () {
+              connectActive = false;
+              unawaited(closeFailedConnection());
+              throw TimeoutException(
+                'budget connessione VM Android',
+                remaining,
+              );
+            },
+          ),
     );
   } on Object catch (error) {
     connectActive = false;

@@ -79,6 +79,8 @@ class AndroidVisualRunnerTest(unittest.TestCase):
             owned_paths = []
             sdk_installed = []
             installed, forwards = [], []
+            if archive_fault in ('forward-output-lost', 'forward-malformed', 'forward-ambiguous'):
+                forwards.append('emulator-5554 tcp:11223 tcp:23321')
             image = b'\x89PNG\r\n\x1a\ntransport fixture'
             monotonic = time.monotonic
             offset = 0
@@ -150,10 +152,16 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                     output = '65432'
                     serial = 'emulator-5556' if archive_fault == 'wrong-forward' else runner.serial
                     forwards.append(f'{serial} tcp:{output} tcp:23321')
+                    if archive_fault == 'forward-ambiguous':
+                        forwards.append(f'{serial} tcp:65433 tcp:23321')
+                    if archive_fault in ('forward-output-lost', 'forward-ambiguous'):
+                        child.returncode, output = 124, ''
+                    elif archive_fault == 'forward-malformed':
+                        output = 'unparseable port'
                 elif arguments[3:] == ['forward', '--list']:
                     output = '\n'.join(forwards)
                 elif arguments[3:] == ['forward', '--remove', 'tcp:65432']:
-                    forwards.clear()
+                    forwards[:] = [row for row in forwards if row.split()[1] != 'tcp:65432']
                 elif arguments[:2] == ['bash', 'scripts/build-task054-android-visual.sh'] and not child.returncode:
                     apk = Path(directory) / 'build/app/outputs/flutter-apk/app-debug.apk'
                     apk.parent.mkdir(parents=True)
@@ -293,6 +301,19 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 self.assertFalse(any('exec-out' in args for args in calls))
                 if fault == 'wrong-forward':
                     self.assertFalse(any('forward' in args and '--remove' in args for args in calls))
+
+    def test_forward_cleanup_recovers_only_a_unique_new_mapping_after_lost_response(self):
+        for fault, code, cleanup in (('forward-output-lost', 124, 'PASS'),
+                ('forward-malformed', 2, 'PASS'), ('forward-ambiguous', 124, 'FAIL')):
+            with self.subTest(fault=fault):
+                returned, calls, _, _, receipt, _ = self.execute(archive_fault=fault)
+                self.assertEqual(returned, code)
+                self.assertEqual(receipt['failed_phase'], 'visual-vm-forward')
+                self.assertEqual(receipt['cleanup'], cleanup)
+                self.assertEqual(receipt['capture_count'], 0)
+                removals = [args[-1] for args in calls if 'forward' in args and '--remove' in args]
+                self.assertEqual(removals, ['tcp:65432'] if cleanup == 'PASS' else [])
+                self.assertFalse(any('exec-out' in args for args in calls))
 
     def test_bad_frame_transport_or_missing_ack_cannot_publish_partial_corpus(self):
         for fault in ('missing', 'unexpected-path', 'duplicate', 'digest', 'no-ack', 'missing-os'):

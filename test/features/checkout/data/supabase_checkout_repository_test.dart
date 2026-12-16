@@ -237,6 +237,105 @@ void main() {
     },
   );
 
+  test(
+    'quote v2 e conferma v1 accettano gli item con null rimossi dal server',
+    () async {
+      final item = _quoteItem().entries.where(
+        (entry) => entry.value != null && entry.key != 'compareAtPriceClp',
+      );
+      final items = [Map<String, Object?>.fromEntries(item)];
+      port.response = _quotePayload(items: items)
+        ..removeWhere((_, value) => value == null)
+        ..['apiVersion'] = 'customer-checkout.v2'
+        ..['contextVersion'] = 1
+        ..['quoteVersion'] = 1;
+
+      final created = await repository.createQuote(
+        const CheckoutQuoteCreateRequest(
+          shopSlug: 'storefront-test',
+          cartVersion: 7,
+          selection: CheckoutSelection(
+            mode: CheckoutFulfillmentMode.pickup,
+            pickupPointId: _pointId,
+            slotId: _pickupSlotId,
+            deliveryContextVersion: 1,
+          ),
+          idempotencyKey: _idempotencyId,
+        ),
+      );
+      expect(created.quote?.quoteVersion, 1);
+      expect(created.quote?.items.single.lineTotalClp, 2400);
+      expect(created.quote?.items.single.compareAtPriceClp, isNull);
+
+      port.response = _quotePayload(
+        status: 'confirmed',
+        quoteStatus: 'confirmed',
+        confirmedAt: _now,
+        items: items,
+      )..removeWhere((_, value) => value == null);
+      final confirmed = await repository.confirmQuote(
+        shopSlug: 'storefront-test',
+        cartVersion: 7,
+        quoteId: _quoteId,
+        expectedQuoteVersion: 1,
+        idempotencyKey: _idempotencyId,
+      );
+      expect(confirmed.status, CheckoutRemoteStatus.confirmed);
+      expect(confirmed.quote?.quoteVersion, 2);
+    },
+  );
+
+  test('gli item mantengono allowlist, importi e tipi opzionali', () async {
+    final item = _quoteItem();
+    for (final invalid in [
+      {...item}..remove('unitPriceClp'),
+      {...item, 'unknown': true},
+      {...item, 'compareAtPriceClp': '1500'},
+      {...item, 'holdId': 'invalid'},
+      {...item, 'lineTotalClp': 2399},
+    ]) {
+      port.response = _quotePayload()..['items'] = [invalid];
+      await expectLater(
+        repository.readQuote(
+          shopSlug: 'storefront-test',
+          cartVersion: 7,
+          quoteId: _quoteId,
+        ),
+        throwsA(
+          isA<CheckoutRepositoryException>().having(
+            (error) => error.kind,
+            'kind',
+            CheckoutFailureKind.unexpected,
+          ),
+        ),
+      );
+    }
+  });
+
+  test('le variazioni di checkout accettano prezzi opzionali omessi', () async {
+    port.response = <String, Object?>{
+      'apiVersion': 'customer-checkout.v2',
+      'status': 'cart_unavailable',
+      'serverTime': _now.toIso8601String(),
+      'changes': [
+        {
+          'publicationId': _publicationId,
+          'type': 'unavailable',
+          'previousPriceClp': 1200,
+        },
+      ],
+    };
+
+    final response = await repository.readQuote(
+      shopSlug: 'storefront-test',
+      cartVersion: 7,
+      quoteId: _quoteId,
+    );
+    expect(response.status, CheckoutRemoteStatus.cartUnavailable);
+    expect(response.changes.single.previousPriceClp, 1200);
+    expect(response.changes.single.currentPriceClp, isNull);
+  });
+
   test('confirm usa versione attesa e stessa chiave idempotente', () async {
     port.response = _quotePayload(
       status: 'confirmed',

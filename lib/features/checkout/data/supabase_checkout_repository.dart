@@ -739,7 +739,8 @@ CheckoutQuote _parseQuote(
 }
 
 CheckoutQuoteItem _parseQuoteItem(Object? raw) {
-  final map = _strictMap(raw, const {
+  // PostgreSQL strips nulls recursively from quote payloads.
+  final map = _payload(raw, const {
     'publicationId',
     'publicName',
     'quantity',
@@ -1168,7 +1169,7 @@ CheckoutOrderFulfillment _parseOrderFulfillment(
 List<CheckoutQuoteChange> _parseChanges(List<Object?> raw) {
   return raw
       .map((value) {
-        final map = _strictMap(value, const {
+        final map = _payload(value, const {
           'publicationId',
           'type',
           'previousPriceClp',

@@ -25,6 +25,7 @@ Future<void> main() async {
     throw StateError('FAIL: spool visuale richiede Android');
   }
   final driver = await connectVisualDriver(platform);
+  var driverClosed = false;
   StreamSubscription<dynamic>? osFrames;
   final osJobs = <Future<void>>{};
 
@@ -148,6 +149,8 @@ Future<void> main() async {
       if (screenshots is! List || screenshots.isEmpty) {
         throw StateError('FAIL: manifest frame Flutter assente');
       }
+      await driver.close().timeout(const Duration(seconds: 5));
+      driverClosed = true;
       final receipt = File('${output.parent.path}/android-visual-driver.json');
       final temporary = await File('${receipt.path}.tmp').writeAsString(
         jsonEncode(<String, Object>{
@@ -180,10 +183,12 @@ Future<void> main() async {
     );
   } finally {
     await settleOsJobs();
-    try {
-      await driver.close().timeout(const Duration(seconds: 5));
-    } on Object catch (error) {
-      stderr.writeln('FAIL: driver cleanup ${error.runtimeType}');
+    if (!driverClosed) {
+      try {
+        await driver.close().timeout(const Duration(seconds: 5));
+      } on Object catch (error) {
+        stderr.writeln('FAIL: driver cleanup ${error.runtimeType}');
+      }
     }
   }
 }

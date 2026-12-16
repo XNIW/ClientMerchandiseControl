@@ -711,6 +711,53 @@ void main() {
   );
 
   test(
+    'cambio shop scarta il tracking della lettura precedente in volo',
+    () async {
+      const nextShop = 'storefront-other';
+      const nextOrder = '44000000-0000-4000-8000-000000044002';
+      final repository = _PausedTrackingLoadRepository();
+      final cache = MemoryDeliveryTrackingCache();
+      final shop = StateProvider<String?>((ref) => trackingTestShop);
+      final container = _container(
+        repository: repository,
+        cache: cache,
+        shopState: shop,
+      );
+      addTearDown(() async {
+        container.dispose();
+        await repository.stream.close();
+      });
+      final controller = container.read(
+        deliveryTrackingControllerProvider.notifier,
+      );
+
+      final firstRead = controller.open(trackingTestOrder);
+      await repository.loadStarted.future;
+      container.read(shop.notifier).state = nextShop;
+      final switched = container.read(deliveryTrackingControllerProvider);
+      expect(switched.status, DeliveryTrackingStatus.idle);
+      expect(switched.snapshot, isNull);
+
+      repository.releaseLoad.complete(trackingLiveSnapshot(version: 99));
+      await firstRead;
+      expect(
+        container.read(deliveryTrackingControllerProvider).snapshot,
+        isNull,
+      );
+      expect(cache.saveCalls, 0);
+      expect(repository.watchCalls, 0);
+
+      await controller.open(nextOrder);
+      final current = container.read(deliveryTrackingControllerProvider);
+      expect(repository.loadShops, [trackingTestShop, nextShop]);
+      expect(current.snapshot?.orderId, nextOrder);
+      expect(cache.snapshot?.orderId, nextOrder);
+      expect(cache.saveCalls, 1);
+      expect(repository.watchCalls, 1);
+    },
+  );
+
+  test(
     'dispose durante fallback cancella subscription e tutti i timer',
     () async {
       final scheduler = ManualAppScheduler(start: trackingTestNow);
@@ -1483,6 +1530,7 @@ ProviderContainer _container({
   DateTime Function()? clock,
   AppScheduler? scheduler,
   StateProvider<AuthenticatedCustomer?>? identityState,
+  StateProvider<String?>? shopState,
   ObservabilityPort? observability,
 }) {
   final customer = _customer(trackingTestOwner);
@@ -1494,7 +1542,12 @@ ProviderContainer _container({
         deliveryTrackingIdentityProvider.overrideWith(
           (ref) => ref.watch(identityState),
         ),
-      deliveryTrackingShopSlugProvider.overrideWithValue(trackingTestShop),
+      if (shopState == null)
+        deliveryTrackingShopSlugProvider.overrideWithValue(trackingTestShop)
+      else
+        deliveryTrackingShopSlugProvider.overrideWith(
+          (ref) => ref.watch(shopState),
+        ),
       deliveryTrackingRepositoryProvider.overrideWithValue(repository),
       deliveryTrackingCacheProvider.overrideWithValue(cache),
       deliveryTrackingPollIntervalProvider.overrideWithValue(pollInterval),
@@ -1609,6 +1662,7 @@ final class _PausedTrackingLoadRepository
   final loadStarted = Completer<void>();
   final releaseLoad = Completer<DeliveryTrackingSnapshot>();
   final stream = StreamController<DeliveryTrackingSnapshot>.broadcast();
+  final loadShops = <String>[];
   var loadCalls = 0;
   var watchCalls = 0;
 
@@ -1618,11 +1672,12 @@ final class _PausedTrackingLoadRepository
     required String orderId,
   }) async {
     loadCalls++;
+    loadShops.add(shopSlug);
     if (loadCalls == 1) {
       loadStarted.complete();
       return releaseLoad.future;
     }
-    return trackingLiveSnapshot();
+    return trackingLiveSnapshot(orderId: orderId);
   }
 
   @override

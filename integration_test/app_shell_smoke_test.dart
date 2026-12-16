@@ -15,8 +15,12 @@ import 'package:integration_test/integration_test.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
-  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  registerAppShellSmoke(
+    IntegrationTestWidgetsFlutterBinding.ensureInitialized(),
+  );
+}
 
+void registerAppShellSmoke(IntegrationTestWidgetsFlutterBinding binding) {
   testWidgets('smoke reale della shell development su device', (tester) async {
     final semantics = tester.ensureSemantics();
     addTearDown(() async {

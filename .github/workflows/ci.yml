@@ -239,12 +239,6 @@ jobs:
         run: flutter pub get --enforce-lockfile
       - name: Compare checkout and tracking goldens (required macOS surface)
         run: flutter test --plain-name golden test/features/checkout/presentation/checkout_screen_test.dart test/features/orders/presentation/customer_orders_screen_test.dart
-      - name: Build iOS Simulator
-        run: flutter build ios --simulator --debug
-      - name: Validate iOS bundle security
-        run: >-
-          bash scripts/check-client-security.sh
-          --artifact build/ios/iphonesimulator/Runner.app
 
       - name: Prepare one owned iOS Simulator for smoke and visual
         id: ios_owned
@@ -254,7 +248,14 @@ jobs:
             --receipt build/task054/ios-owned-receipt.json \
             --github-output "$GITHUB_OUTPUT" \
             --simulator-profile ios-26.2-iphone-16e \
-            --readiness-attestation owned-descriptor-launchd --observe-readiness --observe-bootstatus
+            --readiness-attestation owned-descriptor-launchd --trace-processes
+
+      - name: Build iOS Simulator
+        run: flutter build ios --simulator --debug
+      - name: Validate iOS bundle security
+        run: >-
+          bash scripts/check-client-security.sh
+          --artifact build/ios/iphonesimulator/Runner.app
 
       - name: Smoke iOS on the declared deployment target
         run: >-
@@ -300,8 +301,7 @@ jobs:
             build/task054/os-visual/*.png
             build/task054/os-visual/*.json
             build/task054/ios-owned-receipt.json
-            build/task054/ios-owned-receipt.readiness.jsonl
-            build/task054/ios-owned-receipt.bootstatus.jsonl
+            build/task054/ios-owned-receipt.processes.jsonl
             build/task054/ios-visual-step-result.json
             test/features/checkout/presentation/failures/*.png
             test/features/orders/presentation/failures/*.png

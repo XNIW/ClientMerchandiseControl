@@ -92,6 +92,36 @@ class Fixture:
             return MODULE.main(args)
 
 
+class LostCreateOutputFixture(Fixture):
+    def __init__(self, directory, change_inventory=None, signal_at_create=None):
+        super().__init__(directory, signal_at_create=signal_at_create)
+        self.change_inventory = change_inventory
+        self.inventory_reads = 0
+        self.cleanup_records = []
+
+    def command(self, runner, arguments, timeout, capture=False):
+        if arguments[:3] == ['xcrun', 'simctl', 'create']:
+            self.calls.append((arguments, timeout))
+            self.exists = True
+            self.booted = True
+            if self.signal_at_create:
+                runner.interrupted(self.signal_at_create, None)
+            raise MODULE.Failure(124, 'create ha allocato ma non restituisce UUID')
+        if arguments[:3] in (['xcrun', 'simctl', 'shutdown'], ['xcrun', 'simctl', 'delete']):
+            self.cleanup_records.append(json.loads(self.path.read_text()))
+        payload = super().command(runner, arguments, timeout, capture)
+        if arguments[:4] != ['xcrun', 'simctl', 'list', 'devices']:
+            return payload
+        self.inventory_reads += 1
+        devices = json.loads(payload)['devices']
+        for item in devices[RUNTIME]:
+            if item['udid'] == DEVICE:
+                item['deviceTypeIdentifier'] = MODULE.OWNED_DEVICE_TYPE
+        if self.change_inventory:
+            self.change_inventory(self.inventory_reads, devices, runner.record)
+        return json.dumps({'devices': devices})
+
+
 class IosOwnedTest(unittest.TestCase):
     def test_headless_prepare_without_gui_keeps_owned_lifecycle_and_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -177,6 +207,150 @@ class IosOwnedTest(unittest.TestCase):
             self.assertEqual(fixture.execute('prepare'), 124)
             self.assertEqual(json.loads(fixture.path.read_text())['cleanup'], 'BLOCKED')
             self.assertFalse(any('delete' in c or 'shutdown' in c for c, _ in fixture.calls))
+
+    def test_create_timeout_recovers_only_a_durable_exact_owned_tuple(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = LostCreateOutputFixture(directory)
+            self.assertEqual(fixture.execute('prepare', headless=True), 124)
+            receipt = json.loads(fixture.path.read_text())
+            self.assertEqual(receipt['cleanup'], 'PASS')
+            self.assertEqual(receipt['device'], DEVICE)
+            self.assertTrue(receipt['recoveredFromInventory'])
+            self.assertFalse(any('boot' in argv for argv, _ in fixture.calls))
+            self.assertEqual([argv[2] for argv, _ in fixture.calls if argv[2] in (
+                'shutdown', 'delete')], ['shutdown', 'delete'])
+            self.assertEqual(fixture.inventory_reads, 4)
+            self.assertTrue(all(mark['device'] == DEVICE and mark['recoveredFromInventory']
+                                for mark in fixture.cleanup_records))
+            self.assertFalse(fixture.exists)
+
+    def test_interrupted_create_preserves_signal_and_recovers_exact_owned_tuple(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = LostCreateOutputFixture(directory, signal_at_create=signal.SIGTERM)
+            self.assertEqual(fixture.execute('prepare', headless=True), 143)
+            receipt = json.loads(fixture.path.read_text())
+            self.assertEqual(receipt['cleanup'], 'PASS')
+            self.assertTrue(receipt['recoveredFromInventory'])
+            self.assertFalse(any('boot' in argv for argv, _ in fixture.calls))
+
+    def test_recovery_rejects_duplicate_wrong_runtime_type_or_uuid(self):
+        for scenario in ('duplicate-name', 'duplicate-uuid', 'runtime', 'type', 'malformed-uuid'):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                def change(_, rows, record):
+                    entry = next(row for row in rows[RUNTIME] if row['udid'] == DEVICE)
+                    if scenario == 'duplicate-name':
+                        rows[RUNTIME][0]['name'] = record['name']
+                    elif scenario == 'duplicate-uuid':
+                        rows[RUNTIME][0]['udid'] = DEVICE.lower()
+                    elif scenario == 'runtime':
+                        rows[RUNTIME].remove(entry)
+                        rows['com.apple.CoreSimulator.SimRuntime.iOS-26-2'] = [entry]
+                    elif scenario == 'type':
+                        entry['deviceTypeIdentifier'] = 'com.apple.CoreSimulator.SimDeviceType.iPhone-16e'
+                    else:
+                        entry['udid'] = 'not-a-uuid'
+
+                fixture = LostCreateOutputFixture(directory, change)
+                self.assertEqual(fixture.execute('prepare', headless=True), 124)
+                receipt = json.loads(fixture.path.read_text())
+                self.assertIsNone(receipt['device'])
+                self.assertEqual(receipt['cleanup'], 'FAIL')
+                self.assertEqual(fixture.cleanup_records, [])
+
+    def test_incomplete_inventory_cannot_admit_an_otherwise_matching_device(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def change(_, rows, __):
+                rows['com.apple.CoreSimulator.SimRuntime.iOS-26-2'] = None
+
+            fixture = LostCreateOutputFixture(directory, change)
+            self.assertEqual(fixture.execute('prepare', headless=True), 124)
+            receipt = json.loads(fixture.path.read_text())
+            self.assertIsNone(receipt['device'])
+            self.assertEqual(receipt['cleanup'], 'FAIL')
+            self.assertEqual(fixture.cleanup_records, [])
+
+    def test_recovery_persists_identity_before_any_device_mutation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = LostCreateOutputFixture(directory)
+            persist = MODULE.IosOwnedRunner.persist
+
+            def fail_recovered_persist(runner, *args, **kwargs):
+                if runner.record.get('recoveredFromInventory') and runner.record['cleanup'] == 'NOT_RUN':
+                    raise OSError('fixture unable to persist recovered identity')
+                return persist(runner, *args, **kwargs)
+
+            with patch.object(MODULE.IosOwnedRunner, 'persist', fail_recovered_persist):
+                self.assertEqual(fixture.execute('prepare', headless=True), 124)
+            self.assertEqual(json.loads(fixture.path.read_text())['cleanup'], 'FAIL')
+            self.assertEqual(fixture.inventory_reads, 1)
+            self.assertEqual(fixture.cleanup_records, [])
+
+    def test_recovered_uuid_or_name_changed_before_mutation_stops_cleanup(self):
+        for key, changed in (('name', 'Unrelated'), ('udid', FOREIGN)):
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                def change(read, rows, _):
+                    if read == 2:
+                        next(row for row in rows[RUNTIME] if row['udid'] == DEVICE)[key] = changed
+
+                fixture = LostCreateOutputFixture(directory, change)
+                self.assertEqual(fixture.execute('prepare', headless=True), 124)
+                receipt = json.loads(fixture.path.read_text())
+                self.assertEqual(receipt['device'], DEVICE)
+                self.assertEqual(receipt['cleanup'], 'FAIL')
+                self.assertEqual(fixture.cleanup_records, [])
+
+    def test_recovered_identity_changed_after_shutdown_is_never_deleted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def change(read, rows, _):
+                if read == 3:
+                    next(row for row in rows[RUNTIME] if row['udid'] == DEVICE)['name'] = 'Unrelated'
+
+            fixture = LostCreateOutputFixture(directory, change)
+            self.assertEqual(fixture.execute('prepare', headless=True), 124)
+            self.assertEqual(json.loads(fixture.path.read_text())['cleanup'], 'FAIL')
+            self.assertEqual(len(fixture.cleanup_records), 1)
+            self.assertFalse(any('delete' in argv for argv, _ in fixture.calls))
+
+    def test_recovered_device_must_read_absent_after_delete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def change(read, rows, record):
+                if read == 4:
+                    rows[RUNTIME].append(dict(udid=DEVICE, name=record['name'], state='Shutdown',
+                                              deviceTypeIdentifier=MODULE.OWNED_DEVICE_TYPE))
+
+            fixture = LostCreateOutputFixture(directory, change)
+            self.assertEqual(fixture.execute('prepare', headless=True), 124)
+            self.assertEqual(json.loads(fixture.path.read_text())['cleanup'], 'FAIL')
+            self.assertEqual(len(fixture.cleanup_records), 2)
+
+    def test_untyped_legacy_receipt_cannot_recover_a_device_from_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory, unknown_create=True)
+            self.assertEqual(fixture.execute('prepare', headless=True), 124)
+            receipt = json.loads(fixture.path.read_text())
+            receipt.pop('deviceType')
+            fixture.path.write_text(json.dumps(receipt))
+            fixture.calls.clear()
+            self.assertEqual(fixture.execute('cleanup'), 1)
+            self.assertEqual(json.loads(fixture.path.read_text())['cleanup'], 'BLOCKED')
+            self.assertEqual(fixture.calls, [])
+
+    def test_unknown_uuid_recovery_refuses_foreign_context_or_invalid_creation_flag(self):
+        for field in ('ownerContext', 'creationStarted'):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                fixture = Fixture(directory, unknown_create=True)
+                self.assertEqual(fixture.execute('prepare', headless=True), 124)
+                receipt = json.loads(fixture.path.read_text())
+                if field == 'ownerContext':
+                    receipt[field]['GITHUB_JOB'] = 'another-job'
+                else:
+                    receipt[field] = 'true'
+                fixture.path.write_text(json.dumps(receipt))
+                fixture.calls.clear()
+                self.assertEqual(fixture.execute('cleanup'), 1)
+                self.assertEqual(json.loads(fixture.path.read_text())['cleanup'],
+                                 'BLOCKED' if field == 'ownerContext' else 'FAIL')
+                self.assertEqual(fixture.calls, [])
 
     def test_signal_during_create_records_returned_uuid_then_cleans(self):
         for signum in (signal.SIGTERM, signal.SIGINT):

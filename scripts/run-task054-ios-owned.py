@@ -418,14 +418,54 @@ class IosOwnedRunner:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def device_record(self, device):
+    def device_inventory(self):
         payload = json.loads(self.command(
             ['xcrun', 'simctl', 'list', 'devices', '--json'], 30, capture=True))
-        found = [(entry, runtime) for runtime, entries in payload['devices'].items()
+        inventory = payload.get('devices') if isinstance(payload, dict) else None
+        if not isinstance(inventory, dict) or any(
+                not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries)
+                for entries in inventory.values()):
+            raise Failure(2, 'inventario Simulator non verificabile')
+        return inventory
+
+    def device_record(self, device):
+        found = [(entry, runtime) for runtime, entries in self.device_inventory().items()
                  for entry in entries if entry.get('udid', '').lower() == device.lower()]
         if len(found) > 1:
             raise Failure(2, 'identità simulatore ambigua')
         return found[0] if found else (None, None)
+
+    def recovered_device_record(self, device=None):
+        record = self.record
+        nonce = record.get('nonce')
+        runtime = record.get('runtime')
+        if (record.get('creationStarted') is not True or not isinstance(nonce, str) or
+                not re.fullmatch(r'[0-9a-f]{32}', nonce) or record.get('name') != PREFIX + nonce or
+                not isinstance(runtime, str) or not re.fullmatch(
+                    r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-26-[0-9]+(?:-[0-9]+)?', runtime) or
+                not PROFILE['descriptor_profile_matches'](record) or
+                record.get('ownerContext') != {key: os.environ.get(key) for key in OWNER_CONTEXT} or
+                (device is not None and (not isinstance(device, str) or not UUID.fullmatch(device)))):
+            raise Failure(2, 'identità durevole insufficiente per recupero UUID')
+        rows = [(entry, entry_runtime) for entry_runtime, entries in self.device_inventory().items()
+                for entry in entries]
+        found = [(entry, entry_runtime) for entry, entry_runtime in rows
+                 if entry.get('name') == record['name'] or
+                 (device is not None and str(entry.get('udid', '')).lower() == device.lower())]
+        if not found:
+            return None, None
+        if len(found) != 1:
+            raise Failure(2, 'identità recuperata ambigua: nessuna mutazione')
+        entry, observed_runtime = found[0]
+        identifier = entry.get('udid')
+        if (entry.get('name') != record['name'] or observed_runtime != runtime or
+                entry.get('deviceTypeIdentifier') != record['deviceType'] or
+                not isinstance(identifier, str) or not UUID.fullmatch(identifier) or
+                (device is not None and identifier.lower() != device.lower())):
+            raise Failure(2, 'identità recuperata non coincide: nessuna mutazione')
+        if sum(str(item.get('udid', '')).lower() == identifier.lower() for item, _ in rows) != 1:
+            raise Failure(2, 'UUID recuperato ambiguo: nessuna mutazione')
+        return entry, observed_runtime
 
     def check_owned_environment(self, device):
         record = self.record
@@ -589,7 +629,10 @@ class IosOwnedRunner:
         if ready and owned and self.record is not None and \
                 self.record.get('readinessMethod') == OWNED_NATIVE_INSTALL:
             raise Failure(2, 'i servizi app richiedono installazione e processo nativi')
-        entry, runtime = self.device_record(device)
+        if owned and self.record is not None and self.record.get('recoveredFromInventory') is True:
+            entry, runtime = self.recovered_device_record(device)
+        else:
+            entry, runtime = self.device_record(device)
         self.observed_device_state = entry.get('state') if entry else None
         if entry is None:
             if ready:
@@ -606,7 +649,7 @@ class IosOwnedRunner:
 
     def prepare(self, headless=False, readiness_attestation='inventory', observe_descriptor=False,
                 simulator_profile=None):
-        self.record = {'schemaVersion': 1, 'nonce': uuid.uuid4().hex,
+        self.record = {'schemaVersion': 1, 'nonce': uuid.uuid4().hex, 'deviceType': OWNED_DEVICE_TYPE,
                        'device': None, 'creationStarted': False, 'cleanup': 'NOT_RUN'}
         if readiness_attestation not in ('inventory', OWNED_ENVIRONMENT, *DESCRIPTOR_PROFILES):
             raise Failure(2, 'metodo readiness non autorizzato')
@@ -617,8 +660,6 @@ class IosOwnedRunner:
             raise Failure(2, 'profilo Simulator richiesto senza readiness descriptor')
         if readiness_attestation != 'inventory':
             self.record['readinessMethod'] = readiness_attestation
-        if readiness_attestation in DESCRIPTOR_PROFILES:
-            self.record['deviceType'] = OWNED_DEVICE_TYPE
         if simulator_profile is not None:
             self.record.update(simulatorProfile=simulator_profile, deviceType=PROFILE['CI_DEVICE'],
                                runtime=PROFILE['CI_RUNTIME'], runtimeVersion=PROFILE['CI_RUNTIME_VERSION'])
@@ -817,13 +858,28 @@ class IosOwnedRunner:
     def cleanup_device(self):
         device = self.record.get('device')
         if not device:
-            return 'BLOCKED' if self.record.get('creationStarted') else 'PASS'
+            if self.record.get('creationStarted') is False:
+                return 'PASS'
+            if self.record.get('creationStarted') is not True:
+                raise Failure(2, 'receipt stato creazione invalido')
+            # Le ricevute storiche prive del tipo non identificano un device recuperabile.
+            if 'deviceType' not in self.record:
+                return 'BLOCKED'
+            entry, _ = self.recovered_device_record()
+            if entry is None:
+                return 'BLOCKED'
+            device = entry['udid']
+            self.record.update(device=device, recoveredFromInventory=True)
+            self.persist()
         # Identità diversa impedisce sia shutdown sia delete.
         if not self.check_device(device, owned=True):
             return 'PASS'
         failed = False
         actions = ('delete',) if self.observed_device_state == 'Shutdown' else ('shutdown', 'delete')
         for action in actions:
+            if (self.record.get('recoveredFromInventory') is True and action == 'delete' and
+                    len(actions) == 2 and not self.check_device(device, owned=True)):
+                return 'FAIL' if failed else 'PASS'
             try:
                 self.command(['xcrun', 'simctl', action, device], 30)
             except (OSError, Failure) as error:

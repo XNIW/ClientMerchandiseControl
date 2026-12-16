@@ -56,8 +56,6 @@ class VisualPrebuiltTest(unittest.TestCase):
                     sequence.append('drive')
                     self.assertEqual(runner.environment['CMC_TASK054_VISUAL_TIMEOUT_SECONDS'], '890')
                     self.assertEqual(runner.environment['CMC_TASK054_VISUAL_APK_SHA256'], digest)
-                    for index in range(137):
-                        (visual / f'{index}.png').touch()
                     return (0, '')
                 if arguments[3:8] == ['shell', 'cmd', 'package', 'list', 'packages']:
                     return (0, 'package:com.xniw.clientmerchandisecontrol uid:10123')
@@ -70,13 +68,19 @@ class VisualPrebuiltTest(unittest.TestCase):
                 sequence.append('boot')
                 self.assertEqual(runner.fixture_digest(), digest)
                 return Path('/owned/adb')
+            def collect(adb, output, deadline):
+                self.assertEqual(adb, Path('/owned/adb'))
+                self.assertEqual(output, visual)
+                self.assertEqual(deadline, 910)
+                self.assertEqual(runner.installed_fixture, {'uid': 10123, 'apk_sha256': digest})
+                sequence.append('collect')
             with patch.object(runner, 'preflight_visual_host'), \
                  patch.object(runner, 'command', side_effect=command), \
                  patch.object(runner, 'prepare_device', side_effect=prepare), \
-                 patch.object(M.time, 'monotonic', side_effect=[0, 10]):
+                 patch.object(runner, 'collect_visual_frames', side_effect=collect), \
+                 patch.object(M.time, 'monotonic', side_effect=[0, 10, 20]):
                 runner.execute()
-            self.assertEqual(sequence, ['build', 'boot', 'drive'])
-            self.assertEqual(runner.capture_count, 137)
+            self.assertEqual(sequence, ['build', 'boot', 'drive', 'collect'])
             self.assertEqual(runner.installed_fixture, {'uid': 10123, 'apk_sha256': digest})
             self.assertTrue(runner.build_before_emulator)
 

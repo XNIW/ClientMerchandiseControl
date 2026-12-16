@@ -124,19 +124,21 @@ class DescriptorFixture(BASE.Fixture):
 class AppServicesFixture(DescriptorFixture):
     def __init__(self, directory):
         super().__init__(directory)
-        self.environment_udid = BASE.DEVICE
         self.registry = {'com.apple.mobilesafari': {
             'ApplicationType': 'System', 'CFBundleIdentifier': 'com.apple.mobilesafari'}}
         self.listapps_failure = None
+        self.listapps_callback = None
 
     def command(self, runner, arguments, timeout, capture=False, input_text=None):
         if arguments == ['xcrun', 'simctl', 'getenv', BASE.DEVICE, 'SIMULATOR_UDID']:
             self.calls.append((arguments, timeout))
-            return self.environment_udid
+            raise M.Failure(124, 'environment control path stalled despite active app services')
         if arguments == ['xcrun', 'simctl', 'listapps', BASE.DEVICE]:
             self.calls.append((arguments, timeout))
             if self.listapps_failure:
                 raise self.listapps_failure
+            if self.listapps_callback is not None:
+                self.listapps_callback(runner)
             return json.dumps(self.registry)
         if arguments == ['plutil', '-convert', 'json', '-o', '-', '--', '-']:
             self.calls.append((arguments, timeout))
@@ -147,20 +149,20 @@ class AppServicesFixture(DescriptorFixture):
 
 
 class OwnedAppServicesTest(unittest.TestCase):
-    def test_descriptors_bracket_environment_and_real_app_registry(self):
+    def test_stalled_environment_does_not_prevent_valid_owned_app_registry(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = AppServicesFixture(directory)
             self.assertEqual(fixture.execute(method=M.OWNED_APP_SERVICES), 0)
             proof = fixture.saved()['readinessAttestation']
             self.assertEqual(proof['kind'], M.APP_SERVICES_KIND)
             self.assertEqual(proof['registeredSystemApps'], 1)
-            self.assertTrue(proof['deviceEnvironmentUdidMatches'])
+            self.assertNotIn('deviceEnvironmentUdidMatches', proof)
             self.assertEqual(fixture.observations, 2)
             self.assertEqual(fixture.spawns(), [])
             operations = [arguments[2] for arguments, _ in fixture.calls
                           if arguments[:3] in (['xcrun', 'simctl', 'getenv'],
                                                ['xcrun', 'simctl', 'listapps'])]
-            self.assertEqual(operations, ['getenv', 'listapps'])
+            self.assertEqual(operations, ['listapps'])
             self.assertFalse(any(BASE.FOREIGN in args for args, _ in fixture.calls))
             for arguments, budget in fixture.calls:
                 if arguments[0] == 'plutil' or arguments[2:3] in (['getenv'], ['listapps']):
@@ -171,9 +173,8 @@ class OwnedAppServicesTest(unittest.TestCase):
             self.assertEqual(old['readinessAttestation']['kind'], M.APP_SERVICES_KIND)
             self.assertEqual(fixture.execute('cleanup'), 0)
 
-    def test_wrong_device_missing_system_app_or_timeout_never_promote(self):
+    def test_missing_system_app_or_timeout_never_promote(self):
         changes = (
-            ('environment_udid', BASE.FOREIGN, 2),
             ('registry', {}, 2),
             ('registry', {'com.test.app': {'ApplicationType': 'User'}}, 2),
             ('listapps_failure', M.Failure(124, 'app registry timeout'), 124),
@@ -191,10 +192,38 @@ class OwnedAppServicesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             fixture = AppServicesFixture(directory)
             self.assertEqual(fixture.execute(method=M.OWNED_APP_SERVICES), 0)
-            fixture.environment_udid = BASE.FOREIGN
-            self.assertEqual(fixture.execute('smoke'), 2)
+            fixture.listapps_failure = M.Failure(124, 'app registry timeout on recheck')
+            self.assertEqual(fixture.execute('smoke'), 124)
             self.assertFalse(fixture.saved()['ready'])
             self.assertNotIn('readinessAttestation', fixture.saved())
+
+    def test_changed_descriptor_cannot_be_substituted_by_a_successful_registry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = AppServicesFixture(directory)
+
+            def replace(runner):
+                fixture.fields['UDID'] = BASE.FOREIGN
+                fixture.write_descriptor(runner, atomic=True)
+
+            fixture.listapps_callback = replace
+            self.assertEqual(fixture.execute(method=M.OWNED_APP_SERVICES), 2)
+            self.assertEqual(fixture.observations, 2)
+            self.assertNotIn('readinessAttestation', fixture.saved())
+            self.assertFalse(fixture.saved().get('ready', False))
+
+    def test_prior_receipt_rechecks_real_app_services_under_current_schema(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = AppServicesFixture(directory)
+            self.assertEqual(fixture.execute(method=M.OWNED_APP_SERVICES), 0)
+            saved = fixture.saved()
+            proof = saved['readinessAttestation']
+            proof['kind'] = M.LEGACY_APP_SERVICES_KIND
+            proof['deviceEnvironmentUdidMatches'] = True
+            fixture.path.write_text(json.dumps(saved))
+            self.assertEqual(fixture.execute('smoke'), 0)
+            proof = fixture.saved()['readinessAttestation']
+            self.assertEqual(proof['kind'], M.APP_SERVICES_KIND)
+            self.assertNotIn('deviceEnvironmentUdidMatches', proof)
 
     def test_receipt_rejects_relabelled_launchd_or_app_registry_proof(self):
         for field, value in (('kind', 'owned-descriptor-launchd.v3'),

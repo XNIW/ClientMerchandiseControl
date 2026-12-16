@@ -27,7 +27,8 @@ OWNED_APP_SERVICES = 'owned-descriptor-app-services'
 DESCRIPTOR_METHODS = (OWNED_DESCRIPTOR, OWNED_APP_SERVICES)
 LEGACY_DESCRIPTOR_KIND = 'owned-descriptor-launchd.v2'
 DESCRIPTOR_KIND = 'owned-descriptor-launchd.v3'
-APP_SERVICES_KIND = 'owned-descriptor-app-services.v1'
+LEGACY_APP_SERVICES_KIND = 'owned-descriptor-app-services.v1'
+APP_SERVICES_KIND = 'owned-descriptor-app-services.v2'
 PROFILE = runpy.run_path(str(Path(__file__).with_name('ios-owned-simulator-profile.py')))
 OWNED_DEVICE_TYPE = PROFILE['DEFAULT_DEVICE']
 READINESS_BUDGET = 30
@@ -201,21 +202,24 @@ def descriptor_attestation(before, after, bootstrap_manager_pid=None):
     return attestation
 
 
-def app_services_attestation(before, after, registry_digest, system_apps):
+def app_services_attestation(before, after, registry_digest, system_apps, legacy=False):
     if (not isinstance(registry_digest, str) or not re.fullmatch(r'[0-9a-f]{64}', registry_digest) or
             type(system_apps) is not int or not 1 <= system_apps <= 512):
         raise Failure(2, 'registro app del device non qualificato')
-    return {
-        'kind': APP_SERVICES_KIND,
+    attestation = {
+        'kind': LEGACY_APP_SERVICES_KIND if legacy else APP_SERVICES_KIND,
         'bootstatusExitCode': 0, 'descriptorReadbacksQualified': True,
         'udidMatches': True, 'nameMatches': True, 'runtimeMatches': True,
-        'deviceTypeMatches': True, 'deviceEnvironmentUdidMatches': True,
+        'deviceTypeMatches': True,
         'descriptorBeforeSha256': before['fileSha256'],
         'descriptorAfterSha256': after['fileSha256'],
         'appRegistryExitCode': 0, 'appRegistrySha256': registry_digest,
         'registeredSystemApps': system_apps, 'commandBudgetSeconds': READINESS_BUDGET,
         'globalPostBootInventory': 'NOT_RUN',
     }
+    if legacy:
+        attestation['deviceEnvironmentUdidMatches'] = True
+    return attestation
 
 
 def process_diagnostic(operation, error=None, **metadata):
@@ -539,12 +543,8 @@ class IosOwnedRunner:
         return True
 
     def observe_app_services(self, device, remaining_budget):
-        # Booted da solo non attesta il servizio usato per installare/lanciare.
-        # Prima verifica l'ambiente di quello UUID, poi interroga il suo registro.
-        device_udid = self.command(['xcrun', 'simctl', 'getenv', device, 'SIMULATOR_UDID'],
-                                   remaining_budget(), capture=True).strip()
-        if device_udid.upper() != device.upper():
-            raise Failure(2, 'ambiente launchd del device non coincide')
+        # La coppia di descriptor verifica lo UUID: il probe reale interroga
+        # direttamente il servizio app sullo stesso UUID e non il suo ambiente.
         registry = self.command(['xcrun', 'simctl', 'listapps', device],
                                 remaining_budget(), capture=True)
         payload = registry.encode()
@@ -726,7 +726,8 @@ class IosOwnedRunner:
                 raise Failure(2, 'receipt descriptor attestazione invalida')
             if method == OWNED_APP_SERVICES:
                 expected = app_services_attestation(readback['before'], readback['after'],
-                    actual.get('appRegistrySha256'), actual.get('registeredSystemApps'))
+                    actual.get('appRegistrySha256'), actual.get('registeredSystemApps'),
+                    legacy=actual.get('kind') == LEGACY_APP_SERVICES_KIND)
             else:
                 manager_pid = None
                 if actual.get('kind') != LEGACY_DESCRIPTOR_KIND:

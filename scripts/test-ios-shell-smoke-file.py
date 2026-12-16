@@ -124,7 +124,8 @@ class SmokeContractTest(unittest.TestCase):
                         smoke.run_native_smoke(command, owner_checks.append, device)
                 finally:
                     os.chdir(cwd)
-                terminal = json.loads((root / 'build/task054/ios-shell-smoke/runner.json').read_text())
+                terminal_path = root / 'build/task054/ios-shell-smoke' / run_id / 'runner.json'
+                terminal = json.loads(terminal_path.read_text())
                 self.assertEqual(terminal['exit_code'], 1 if gate_mask else 0)
                 self.assertEqual(stopped, not gate_mask)
                 self.assertEqual(installed, bool(gate_mask))

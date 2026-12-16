@@ -196,8 +196,8 @@ jobs:
           name: task054-ios-visual-fixtures
           path: |
             build/task054/visual/*.png
-            build/task054/ios-shell-owner.json
-            build/task054/ios-shell-smoke/runner.json
+            build/task054/ios-shell-owner/*/runner.json
+            build/task054/ios-shell-smoke/*/runner.json
           if-no-files-found: warn
           retention-days: 7
 

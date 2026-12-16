@@ -80,9 +80,9 @@ def bundle_digest(bundle):
 
 def run_native_smoke(command, require_owner, device):
     deadline = time.monotonic() + 900
-    output = Path('build/task054/ios-shell-smoke')
-    output.mkdir(parents=True, mode=0o700)
     run_id = str(uuid.uuid4())
+    output = Path('build/task054/ios-shell-smoke') / run_id
+    output.mkdir(parents=True, mode=0o700)
     receipt = {'schemaVersion': 1, 'device': device, 'run_id': run_id,
                'transport': 'owned_app_support_terminal_sdk', 'simulator_cleanup': 'NOT_RUN',
                'exit_code': 1, 'failed_phase': 'smoke-owner', 'results': {}}

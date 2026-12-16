@@ -162,8 +162,8 @@ finally:
         except (OSError, ValueError, SmokeFailure, SystemExit, subprocess.TimeoutExpired) as error:
             owner_receipt['cleanup'] = 'FAIL'
             print(f'FAIL: rilascio del simulatore non verificato ({type(error).__name__})', flush=True)
-    output = Path('build/task054/ios-shell-owner.json')
-    output.parent.mkdir(parents=True, exist_ok=True)
+    output = Path('build/task054/ios-shell-owner') / name / 'runner.json'
+    output.parent.mkdir(parents=True, mode=0o700)
     with output.open('x') as stream:
         json.dump(owner_receipt, stream, indent=2)
         stream.write('\n')

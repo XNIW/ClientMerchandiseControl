@@ -78,11 +78,13 @@ class AndroidVisualRunnerTest(unittest.TestCase):
             runner.environment = {'ANDROID_HOME': '/fake/sdk', 'RUNNER_TEMP': directory}
             owned_paths = []
             sdk_installed = []
+            installed, forwards = [], []
             image = b'\x89PNG\r\n\x1a\ntransport fixture'
             monotonic = time.monotonic
             offset = 0
             stage_frames = MODULE.stage_visual_frames
-            manifest = [{'screenshotName': f'{index:02d}-fake', 'byteLength': len(image),
+            manifest = [{'screenshotName': f'{index:02d}-' + ('focus' if 2 <= index <= 5 else 'fake'),
+                         'byteLength': len(image),
                          'sha256': hashlib.sha256(image).hexdigest()}
                         for index in range(1, capture_count + 1)]
 
@@ -122,6 +124,8 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                     transfer_mismatch = (phase == 'capture-device-identity'
                                          and archive_fault == 'foreign-avd')
                     output = ('foreign-avd' if foreign or transfer_mismatch else runner.avd_name) + '\nOK'
+                    if phase == 'capture-device-identity' and archive_fault == 'emulator-exited':
+                        emulator.poll.return_value = 0
                 elif arguments[-1] == 'sys.boot_completed':
                     output = '1'
                 elif arguments[-3:] == ['pm', 'path', 'android']:
@@ -130,6 +134,26 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                     output = '34' if wrong_api else '35'
                 elif arguments[-1] == 'ro.product.cpu.abi':
                     output = 'x86_64'
+                elif arguments[3:4] == ['install']:
+                    installed.append(True)
+                elif arguments[-2:] == ['pidof', MODULE.VISUAL_PACKAGE]:
+                    output = '6754' if phase == 'visual-terminal' and archive_fault == 'pid-changed' else '2640'
+                elif 'logcat' in arguments and phase == 'visual-vm-discovery':
+                    output = ('The Dart VM service is listening on '
+                        'http://127.0.0.1:23321/fixture-auth=/')
+                    if archive_fault == 'ambiguous-vm':
+                        output += '\nThe Dart VM service is listening on http://127.0.0.1:23322/second=/ '
+                elif 'logcat' in arguments and phase == 'visual-terminal-tests':
+                    output = '04:49 +92: All tests passed!' if archive_fault == 'wrong-tests' else '04:49 +93: All tests passed!'
+                elif arguments[3:6] == ['forward', '--no-rebind', 'tcp:0']:
+                    self.assertEqual(arguments[-1], 'tcp:23321')
+                    output = '65432'
+                    serial = 'emulator-5556' if archive_fault == 'wrong-forward' else runner.serial
+                    forwards.append(f'{serial} tcp:{output} tcp:23321')
+                elif arguments[3:] == ['forward', '--list']:
+                    output = '\n'.join(forwards)
+                elif arguments[3:] == ['forward', '--remove', 'tcp:65432']:
+                    forwards.clear()
                 elif arguments[:2] == ['bash', 'scripts/build-task054-android-visual.sh'] and not child.returncode:
                     apk = Path(directory) / 'build/app/outputs/flutter-apk/app-debug.apk'
                     apk.parent.mkdir(parents=True)
@@ -139,9 +163,16 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                     captures.mkdir(parents=True)
                     if archive_fault != 'no-ack':
                         (captures.parent / 'android-visual-driver.json').write_text(
-                            json.dumps({'screenshots': manifest, 'responseBytes': 20000}))
-                    if archive_fault == 'emulator-exited':
-                        emulator.poll.return_value = 0
+                            json.dumps({'screenshots': manifest, 'responseBytes': 20000,
+                                        'vmPid': 6754 if archive_fault == 'wrong-ack-pid' else 2640}))
+                    os_output = captures.parent / 'os-visual'
+                    os_output.mkdir()
+                    for item in manifest[1:4 if archive_fault == 'missing-os' else 5]:
+                        name = item['screenshotName']
+                        (os_output / f'{name}.png').write_bytes(image)
+                        (os_output / f'{name}.json').write_text(json.dumps({
+                            'gitHead': runner.revision, 'marker': name, 'frame_status': 'PASS',
+                            'cleanup_status': 'PASS', 'frame_sha256': item['sha256']}))
                 elif 'exec-out' in arguments and not child.returncode:
                     self.assertEqual(arguments[1:4], ['-s', runner.serial, 'exec-out'])
                     with tarfile.open(fileobj=kwargs['stdout'], mode='w') as archive:
@@ -161,7 +192,7 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 elif arguments[-6:] == ['cmd', 'package', 'list', 'packages', '-U', 'com.xniw.clientmerchandisecontrol']:
                     output = 'package:com.xniw.clientmerchandisecontrol uid:10123'
                 elif arguments[-3:] == ['pm', 'path', 'com.xniw.clientmerchandisecontrol']:
-                    output = 'package:/data/app/owned/base.apk'
+                    output = 'package:/data/app/owned/base.apk' if installed else ''
                 elif 'sha256sum' in arguments:
                     output = hashlib.sha256(b'fixture apk sintetico').hexdigest() + '  /data/app/owned/base.apk'
                 child.communicate.return_value = (output, None)
@@ -211,6 +242,9 @@ class AndroidVisualRunnerTest(unittest.TestCase):
         self.assertIsNone(receipt['emulator_before_cleanup'])
         self.assertEqual(receipt['revision'], 'a' * 40)
         self.assertEqual(receipt['capture_count'], 137)
+        self.assertEqual(receipt['visual_vm_pid'], 2640)
+        self.assertEqual(receipt['application_tests'], 93)
+        self.assertEqual(receipt['os_capture_count'], 4)
         self.assertEqual(len(receipt['capture_manifest']['screenshots']), 137)
         build_index = next(index for index, args in enumerate(calls)
             if args[:2] == ['bash', 'scripts/build-task054-android-visual.sh'])
@@ -222,6 +256,9 @@ class AndroidVisualRunnerTest(unittest.TestCase):
         self.assertEqual(environments[drive_index]['CMC_OS_FRAME_PLATFORM'], 'android')
         self.assertEqual(environments[drive_index]['CMC_OS_FRAME_DEVICE'], runner.serial)
         self.assertEqual(environments[drive_index]['CMC_ANDROID_VISUAL_SPOOL'], 'true')
+        self.assertEqual(environments[drive_index]['CMC_ANDROID_VISUAL_VM_PID'], '2640')
+        self.assertEqual(environments[drive_index]['VM_SERVICE_URL'], 'http://127.0.0.1:65432/fixture-auth=/')
+        self.assertNotIn('VM_SERVICE_URL', environments[-1])
         self.assertTrue(1 <= int(environments[drive_index]['CMC_TASK054_VISUAL_TIMEOUT_SECONDS']) <= 900)
         self.assertTrue(receipt['build_before_emulator'])
         self.assertEqual(receipt['fixture_apk_sha256'],
@@ -243,8 +280,22 @@ class AndroidVisualRunnerTest(unittest.TestCase):
         self.assertNotIn('HOME', environments[-1])
         self.assertFalse(any('kill-server' in args or 'kill' in args for args in calls))
 
+    def test_owned_vm_boundaries_reject_ambiguous_endpoint_foreign_forward_and_wrong_terminal(self):
+        for fault, expected in (
+                ('ambiguous-vm', 'visual-vm-discovery'), ('wrong-forward', 'visual-vm-forward'),
+                ('pid-changed', 'visual-terminal'), ('wrong-tests', 'visual-terminal-tests'),
+                ('wrong-ack-pid', 'capture-completeness')):
+            with self.subTest(fault=fault):
+                code, calls, _, _, receipt, _ = self.execute(archive_fault=fault)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(receipt['failed_phase'], expected)
+                self.assertEqual(receipt['capture_count'], 0)
+                self.assertFalse(any('exec-out' in args for args in calls))
+                if fault == 'wrong-forward':
+                    self.assertFalse(any('forward' in args and '--remove' in args for args in calls))
+
     def test_bad_frame_transport_or_missing_ack_cannot_publish_partial_corpus(self):
-        for fault in ('missing', 'unexpected-path', 'duplicate', 'digest', 'no-ack'):
+        for fault in ('missing', 'unexpected-path', 'duplicate', 'digest', 'no-ack', 'missing-os'):
             with self.subTest(fault=fault):
                 code, calls, _, _, receipt, _ = self.execute(archive_fault=fault)
                 self.assertEqual(code, 1)

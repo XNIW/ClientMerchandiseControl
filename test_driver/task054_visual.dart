@@ -152,10 +152,12 @@ Future<void> main() async {
       await driver.close().timeout(const Duration(seconds: 5));
       driverClosed = true;
       final receipt = File('${output.parent.path}/android-visual-driver.json');
+      final expectedPid = Platform.environment['CMC_ANDROID_VISUAL_VM_PID'];
       final temporary = await File('${receipt.path}.tmp').writeAsString(
         jsonEncode(<String, Object>{
           'screenshots': screenshots,
           'responseBytes': utf8.encode(payload).length,
+          if (expectedPid != null) 'vmPid': int.parse(expectedPid),
         }),
         flush: true,
       );
@@ -196,6 +198,16 @@ Future<void> main() async {
 // Una sola finestra20s comprende observer e connect originario. Il socket
 // diagnostico aggiunge timing: un verde non dimostra la causa del FAIL storico.
 Future<FlutterDriver> connectVisualDriver(String? platform) async {
+  final pid = Platform.environment['CMC_ANDROID_VISUAL_VM_PID'];
+  if (pid != null) {
+    if (platform != 'android') {
+      throw StateError('FAIL: PID VM fuori da Android');
+    }
+    return connectOwnedAndroidVisualDriver(
+      pid,
+      Uri.tryParse(Platform.environment['VM_SERVICE_URL'] ?? ''),
+    );
+  }
   if (platform != 'android' ||
       Platform.environment['CMC_TASK054_ANDROID_STARTUP_OBSERVER'] != 'true') {
     return FlutterDriver.connect(
@@ -211,4 +223,84 @@ Future<FlutterDriver> connectVisualDriver(String? platform) async {
     connect: (remaining) =>
         FlutterDriver.connect(logCommunicationToFile: false).timeout(remaining),
   );
+}
+
+// La stessa connessione SDK attestata è consegnata al driver prima del resume.
+Future<FlutterDriver> connectOwnedAndroidVisualDriver(
+  String pid,
+  Uri? uri,
+) async {
+  if (!RegExp(r'^[1-9][0-9]{0,9}$').hasMatch(pid) ||
+      uri == null ||
+      uri.scheme != 'http' ||
+      uri.host != '127.0.0.1' ||
+      !uri.hasPort ||
+      uri.port < 1 ||
+      uri.port > 65535 ||
+      uri.userInfo.isNotEmpty ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      !RegExp(r'^/[A-Za-z0-9_-]{4,128}={0,2}/$').hasMatch(uri.path)) {
+    throw StateError('FAIL: contesto VM Android proprio non valido');
+  }
+  final expectedPid = int.parse(pid);
+  final originalConnect = vmServiceConnectFunction;
+  final originalLog = driverLog;
+  Future<void> Function()? disposeOwnedConnection;
+  var connectActive = true;
+
+  Future<void> closeFailedConnection() async {
+    final dispose = disposeOwnedConnection;
+    disposeOwnedConnection = null;
+    try {
+      await dispose?.call().timeout(const Duration(seconds: 1));
+    } on Object {
+      stderr.writeln('FAIL: cleanup connessione VM Android');
+    }
+  }
+
+  vmServiceConnectFunction = (url, headers) async {
+    final service = await originalConnect(url, headers);
+    disposeOwnedConnection = service.dispose;
+    if (!connectActive) {
+      await closeFailedConnection();
+      throw StateError('FAIL: connessione VM dopo il timeout');
+    }
+    final vm = await service.getVM();
+    if (vm.pid != expectedPid) {
+      stderr.writeln('FAIL: PID VM diverso dal processo Android proprio');
+      throw StateError('FAIL: identità VM Android');
+    }
+    stdout.writeln('PASS: VM Android autenticata sul PID $expectedPid');
+    return service;
+  };
+  driverLog = (source, message) {
+    if (source == 'VMServiceFlutterDriver' &&
+        message.startsWith('Connecting to Flutter application at ')) {
+      originalLog(source, 'Connessione alla VM Android propria');
+    } else {
+      originalLog(source, message);
+    }
+  };
+  try {
+    return await connectObservedAndroidDriver(
+      AndroidStartupObserver(
+        File('build/task054/android-startup-vm.jsonl'),
+        Platform.environment['CMC_TASK054_VISUAL_APK_SHA256'] ?? '',
+        uri,
+      ),
+      connect: (remaining) => FlutterDriver.connect(
+        dartVmServiceUrl: uri.toString(),
+        logCommunicationToFile: false,
+      ).timeout(remaining),
+    );
+  } on Object catch (error) {
+    connectActive = false;
+    await closeFailedConnection();
+    // Errori HTTP/WebSocket possono includere il bearer path del VM Service.
+    throw StateError('FAIL: connessione VM Android ${error.runtimeType}');
+  } finally {
+    vmServiceConnectFunction = originalConnect;
+    driverLog = originalLog;
+  }
 }

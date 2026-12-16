@@ -23,6 +23,11 @@ import time
 import uuid
 
 
+VISUAL_PACKAGE = 'com.xniw.clientmerchandisecontrol'
+VM_LINE = re.compile(r'The Dart VM service is listening on '
+    r'http://127\.0\.0\.1:([1-9][0-9]{0,4})/([A-Za-z0-9_-]{4,128}={0,2})/')
+
+
 class Failure(Exception):
     def __init__(self, phase, code, reason):
         super().__init__(f'{phase}: {reason}')
@@ -267,6 +272,10 @@ class AndroidVisualRunner:
         self.installed_fixture = None
         self.build_before_emulator = False
         self.startup_diagnostics = None
+        self.visual_forward = None
+        self.visual_vm_pid = None
+        self.application_tests = None
+        self.os_capture_count = 0
 
     def command(self, arguments, timeout, *, input_text=None, capture=True,
                 check=True, stdout_file=None):
@@ -368,6 +377,9 @@ class AndroidVisualRunner:
             raise Failure(self.phase, 2, 'directory capture non vuota; nessuna cancellazione')
         if driver_receipt.exists() or driver_receipt.is_symlink():
             raise Failure(self.phase, 2, 'ricevuta driver precedente; nessuna sovrascrittura')
+        os_output = visual_output.parent / 'os-visual'
+        if os_output.exists() and any(os_output.iterdir()):
+            raise Failure(self.phase, 2, 'directory catture OS non vuota; nessuna cancellazione')
         self.environment['CMC_VISUAL_OUTPUT_DIR'] = str(visual_output)
 
     def prepare_device(self):
@@ -511,7 +523,7 @@ class AndroidVisualRunner:
         self.phase = 'fixture-apk-identity'
         if self.fixture_digest() != self.fixture_apk_sha256:
             raise Failure(self.phase, 1, 'APK fixture modificato durante capture')
-        package = 'com.xniw.clientmerchandisecontrol'
+        package = VISUAL_PACKAGE
         target = [str(adb), '-s', self.serial]
         _, packages = self.command(target +
             ['shell', 'cmd', 'package', 'list', 'packages', '-U', package], 15)
@@ -528,6 +540,127 @@ class AndroidVisualRunner:
             raise Failure(self.phase, 1, 'APK installato differente dalla fixture congelata')
         self.installed_fixture = {'uid': int(match.group(1)), 'apk_sha256': digest}
 
+    def prepare_visual_vm(self, adb, deadline):
+        """Installa e attacca un solo processo visuale sul proprio AVD."""
+        target = [str(adb), '-s', self.serial]
+
+        def remaining(cap):
+            seconds = deadline - time.monotonic()
+            if seconds <= 0:
+                raise Failure(self.phase, 124, 'budget visuale esaurito prima del driver')
+            return min(cap, seconds)
+
+        self.phase = 'visual-vm-install'
+        self.verify_owned_device(adb, remaining(10))
+        code, prior = self.command(target + ['shell', 'pm', 'path', VISUAL_PACKAGE],
+            remaining(15), check=False)
+        if code not in (0, 1) or prior:
+            raise Failure(self.phase, 2, 'package visuale già presente o stato non verificabile')
+        self.command(target + ['install', str(self.fixture_apk)], remaining(60))
+        self.attest_fixture_installed(adb)
+        launch_identity, self.installed_fixture = self.installed_fixture, None
+
+        self.phase = 'visual-vm-launch'
+        self.command(target + ['shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN',
+            '-c', 'android.intent.category.LAUNCHER', '-f', '0x20000000',
+            '--ez', 'enable-checked-mode', 'true', '--ez', 'verify-entry-points', 'true',
+            '--ez', 'start-paused', 'true', '-n', VISUAL_PACKAGE + '/.MainActivity'], remaining(20))
+        pid_args = target + ['shell', 'pidof', VISUAL_PACKAGE]
+        self.wait_ready('visual-vm-process', remaining(20), pid_args,
+            lambda output: re.fullmatch(r'[1-9][0-9]*', output) is not None)
+        _, pid = self.command(pid_args, remaining(5))
+        if re.fullmatch(r'[1-9][0-9]*', pid) is None:
+            raise Failure(self.phase, 2, 'PID visuale non univoco')
+        self.visual_vm_pid = int(pid)
+
+        endpoint = None
+
+        def read_endpoint(output):
+            nonlocal endpoint
+            matches = {match.groups() for line in output.splitlines()
+                       if (match := VM_LINE.fullmatch(line.strip())) and int(match[1]) <= 65535}
+            if len(matches) > 1:
+                raise Failure(self.phase, 2, 'endpoint VM del PID ambiguo')
+            if matches:
+                endpoint = matches.pop()
+            return endpoint is not None
+
+        # L'output PID-filtered può contenere il path di autenticazione; rimane in memoria.
+        self.wait_ready('visual-vm-discovery', remaining(20),
+            self.visual_flutter_log(adb), read_endpoint)
+        guest_port, auth_path = endpoint
+        self.phase = 'visual-vm-forward'
+        self.verify_owned_device(adb, remaining(10))
+        _, current = self.command(pid_args, remaining(5))
+        if current != pid:
+            raise Failure(self.phase, 2, 'PID visuale cambiato prima del forward')
+        _, host_port = self.command(target + ['forward', '--no-rebind', 'tcp:0',
+            'tcp:' + guest_port], remaining(10))
+        if re.fullmatch(r'[1-9][0-9]{0,4}', host_port) is None or int(host_port) > 65535:
+            raise Failure(self.phase, 2, 'porta del forward visuale non verificabile')
+        self.visual_forward = (str(adb), self.serial, 'tcp:' + host_port, 'tcp:' + guest_port)
+        if self.visual_forward_mapping(remaining(5)) is not True:
+            raise Failure(self.phase, 2, 'mapping visuale non associato al seriale proprio')
+        return f'http://127.0.0.1:{host_port}/{auth_path}/', launch_identity
+
+    def visual_forward_mapping(self, timeout):
+        adb, serial, local, remote = self.visual_forward
+        _, output = self.command([adb, '-s', serial, 'forward', '--list'], timeout)
+        rows = (line.split() for line in output.splitlines())
+        matches = [row for row in rows if len(row) >= 2 and row[1] == local]
+        if not matches:
+            return None
+        return matches == [[serial, local, remote]]
+
+    def visual_flutter_log(self, adb):
+        return [str(adb), '-s', self.serial, 'logcat', '-d', '--pid',
+            str(self.visual_vm_pid), '-v', 'raw', '-s', 'flutter:I']
+
+    def attest_visual_terminal(self, adb, deadline, launch_identity):
+        self.attest_fixture_installed(adb)
+        self.phase = 'visual-terminal'
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Failure(self.phase, 124, 'budget visuale esaurito prima della verifica terminale')
+        _, current_pid = self.command([str(adb), '-s', self.serial, 'shell', 'pidof',
+            VISUAL_PACKAGE], min(5, remaining))
+        if self.installed_fixture != launch_identity or current_pid != str(self.visual_vm_pid):
+            raise Failure(self.phase, 2, 'identità visuale cambiata dopo il driver')
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Failure(self.phase, 124, 'budget visuale esaurito prima delle asserzioni')
+
+        def exact_tests(log):
+            tests = re.findall(r'(?m)^\d+:\d+ \+([0-9]+): All tests passed!\s*$', log)
+            if tests and tests != ['93']:
+                raise Failure(self.phase, 1, 'esito Flutter ambiguo o diverso da 93 test')
+            return tests == ['93']
+
+        self.wait_ready('visual-terminal-tests', min(5, remaining),
+            self.visual_flutter_log(adb), exact_tests)
+        self.application_tests = 93
+        print('PASS: visual Flutter +93: All tests passed!', flush=True)
+
+    def attest_visual_os_frames(self, directory, manifest):
+        names = {entry['screenshotName'] for entry in manifest
+                 if re.search(r'(^|-)focus(-|$)', entry['screenshotName'])}
+        if (len(names) != 4 or {path.stem for path in directory.glob('*.png')} != names or
+                {path.stem for path in directory.glob('*.json')} != names):
+            raise Failure(self.phase, 1, 'attesi quattro frame OS sincronizzati')
+        for name in sorted(names):
+            image = directory / (name + '.png')
+            metadata = directory / (name + '.json')
+            try:
+                receipt = json.loads(metadata.read_text())
+            except ValueError as error:
+                raise Failure(self.phase, 1, 'ricevuta OS non valida') from error
+            if (not isinstance(receipt, dict) or image.is_symlink() or metadata.is_symlink() or
+                    receipt.get('gitHead') != self.revision or receipt.get('marker') != name or
+                    receipt.get('frame_status') != 'PASS' or receipt.get('cleanup_status') != 'PASS' or
+                    receipt.get('frame_sha256') != hashlib.sha256(image.read_bytes()).hexdigest()):
+                raise Failure(self.phase, 1, 'cattura OS non corrispondente alla ricevuta')
+        self.os_capture_count = len(names)
+
     def collect_visual_frames(self, adb, visual_output, deadline):
         self.phase = 'capture-completeness'
         driver_receipt = visual_output.parent / 'android-visual-driver.json'
@@ -540,6 +673,8 @@ class AndroidVisualRunner:
         manifest = receipt.get('screenshots') if isinstance(receipt, dict) else None
         if not isinstance(manifest, list):
             raise Failure(self.phase, 1, 'manifest Flutter assente')
+        if type(receipt.get('vmPid')) is not int or receipt['vmPid'] != self.visual_vm_pid:
+            raise Failure(self.phase, 2, 'PID nella ricevuta Flutter non corrispondente')
         self.declared_capture_count = len(manifest)
         if self.declared_capture_count != 137:
             raise Failure(self.phase, 1, 'attesi 137 frame nella risposta Flutter')
@@ -559,12 +694,13 @@ class AndroidVisualRunner:
             staged.mkdir()
             with archive.open('xb') as output:
                 self.command([str(adb), '-s', self.serial, 'exec-out', 'run-as',
-                    'com.xniw.clientmerchandisecontrol', 'tar', '-cf', '-',
+                    VISUAL_PACKAGE, 'tar', '-cf', '-',
                     '-C', 'cache/task054-flutter-frames', '.'], min(25, remaining),
                     capture=False, stdout_file=output)
             if self.emulator.poll() is not None:
                 raise Failure(self.phase, 2, 'emulatore proprio terminato durante il trasferimento')
             stage_visual_frames(archive, manifest, staged)
+            self.attest_visual_os_frames(visual_output.parent / 'os-visual', manifest)
             if time.monotonic() >= deadline:
                 raise Failure(self.phase, 124, 'budget visuale esaurito prima della pubblicazione')
             staged.rename(visual_output)
@@ -584,9 +720,19 @@ class AndroidVisualRunner:
         observe = self.environment.get('CMC_TASK054_ANDROID_STARTUP_OBSERVER') == 'true'
         deadline = time.monotonic() + int(self.environment['CMC_TASK054_VISUAL_TIMEOUT_SECONDS'])
         try:
+            uri, launch_identity = self.prepare_visual_vm(adb, deadline)
+            remaining = math.floor(deadline - time.monotonic())
+            if remaining < 1:
+                raise Failure(self.phase, 124, 'budget visuale esaurito prima del driver')
+            self.environment.update(VM_SERVICE_URL=uri,
+                CMC_ANDROID_VISUAL_VM_PID=str(self.visual_vm_pid),
+                CMC_TASK054_VISUAL_TIMEOUT_SECONDS=str(remaining))
+            self.phase = 'native-fixture-capture'
             self.command(['bash', 'scripts/test-task054-visual.sh', '--device', self.serial],
                 None, capture=False)
         finally:
+            self.environment.pop('VM_SERVICE_URL', None)
+            self.environment.pop('CMC_ANDROID_VISUAL_VM_PID', None)
             if observe:
                 # Indipendente dal gate post-driver: installed_fixture resta null
                 # quando il driver fallisce; il dump non modifica quell'acceptance.
@@ -601,7 +747,7 @@ class AndroidVisualRunner:
                         raise
                     self.startup_diagnostics = {'status': 'FAIL',
                         'error_type': type(error).__name__}
-        self.attest_fixture_installed(adb)
+        self.attest_visual_terminal(adb, deadline, launch_identity)
         self.collect_visual_frames(adb, visual_output, deadline)
 
     def cleanup(self):
@@ -616,6 +762,19 @@ class AndroidVisualRunner:
             if isinstance(error, Failure) and error.phase == 'signal' and deferred_signal is None:
                 deferred_signal = error
 
+        if self.visual_forward is not None:
+            self.phase = 'visual-vm-forward-cleanup'
+            adb, serial, local, _ = self.visual_forward
+            try:
+                mapping = self.visual_forward_mapping(5)
+                if mapping is False:
+                    raise Failure(self.phase, 2, 'forward visuale sostituito; nessuna rimozione')
+                if mapping is True:
+                    self.command([adb, '-s', serial, 'forward', '--remove', local], 5)
+                    if self.visual_forward_mapping(5) is not None:
+                        raise Failure(self.phase, 2, 'forward visuale ancora presente')
+            except BaseException as error:
+                record(error, 'visual-forward')
         if self.emulator is not None:
             try:
                 stop_owned_process(self.emulator)
@@ -691,6 +850,8 @@ class AndroidVisualRunner:
             'build_before_emulator': self.build_before_emulator,
             'fixture_apk_sha256': self.fixture_apk_sha256,
             'installed_fixture': self.installed_fixture,
+            'visual_vm_pid': self.visual_vm_pid, 'application_tests': self.application_tests,
+            'os_capture_count': self.os_capture_count,
             'startup_diagnostics': self.startup_diagnostics,
             'api': 35, 'abi': 'x86_64', 'exit_code': code,
             'failed_phase': failed_phase, 'emulator_before_cleanup': emulator_before_cleanup,

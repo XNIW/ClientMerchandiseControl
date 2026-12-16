@@ -207,6 +207,7 @@ with patch.object(runner, 'service_uri', return_value='http://127.0.0.1:1234/fix
                 visual = Path(directory) / 'visual'
                 runner.environment = {'CMC_VISUAL_OUTPUT_DIR': str(visual)}
                 runner.serial = 'emulator-5554'
+                runner.visual_vm_pid = 2640
                 runner.emulator = Mock()
                 runner.emulator.poll.return_value = None
                 sequence = []
@@ -224,7 +225,8 @@ with patch.object(runner, 'service_uri', return_value='http://127.0.0.1:1234/fix
                         sequence.append('capture')
                         self.assertEqual(runner.environment['CMC_ANDROID_VISUAL_SPOOL'], 'true')
                         receipt = visual.parent / 'android-visual-driver.json'
-                        receipt.write_text(json.dumps({'screenshots': manifest, 'responseBytes': 20000}))
+                        receipt.write_text(json.dumps({'screenshots': manifest, 'responseBytes': 20000,
+                            'vmPid': runner.visual_vm_pid}))
                         return (0, '')
                     self.assertEqual(args[:3], ['/owned/adb', '-s', runner.serial])
                     if args[3:] == ['emu', 'avd', 'name']:
@@ -245,6 +247,11 @@ with patch.object(runner, 'service_uri', return_value='http://127.0.0.1:1234/fix
                      patch.object(runner, 'build_fixture_binary', side_effect=build), \
                      patch.object(runner, 'prepare_device', side_effect=lambda:
                         sequence.append('prepare') or Path('/owned/adb')), \
+                     patch.object(runner, 'prepare_visual_vm', return_value=(
+                        'http://127.0.0.1:1234/fixture=/', None)), \
+                     patch.object(runner, 'attest_visual_terminal',
+                        side_effect=lambda adb, *_args: runner.attest_fixture_installed(adb)), \
+                     patch.object(runner, 'attest_visual_os_frames'), \
                      patch.object(runner, 'command', side_effect=command), \
                      patch.object(runner, 'attest_fixture_installed', side_effect=lambda _adb:
                         sequence.append('attest')):

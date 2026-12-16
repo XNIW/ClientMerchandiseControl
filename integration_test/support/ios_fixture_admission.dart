@@ -39,7 +39,8 @@ Future<void> waitForIosFixtureAdmission(String runId) async {
           ).hasMatch(receipt['device'] as String)) {
         throw StateError('Ammissione della fixture iOS non corrispondente.');
       }
-      return;
+      if (watch.elapsed < budget) return;
+      break;
     }
     const interval = Duration(milliseconds: 25);
     final remaining = budget - watch.elapsed;

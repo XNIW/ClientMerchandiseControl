@@ -116,8 +116,7 @@ class IosShellSmokeFileRunner(JOURNAL['IosJournalRunner']):
         app = self.repository / 'build/ios/iphonesimulator/Runner.app'
         self.phase = 'smoke-install'
         self.check_owner()
-        self.require_fixture_absent()
-        self.simctl(['install', self.serial, str(app)], 60)
+        self.install_fixture(app)
         identity = self.identity()
         if identity['bundle_sha256'] != JOURNAL['bundle_digest'](app):
             raise Failure(self.phase, 1, 'bundle installato diverso dalla build smoke')

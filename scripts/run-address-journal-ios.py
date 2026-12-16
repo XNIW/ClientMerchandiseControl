@@ -72,6 +72,7 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         self.current_probe = None
         self.install_admission = False
         self.install_descriptor = None
+        self.before_install_descriptor_sha = None
         self.phase_started_at = None
 
     def owner_command(self, arguments, timeout, capture=False, input_text=None):
@@ -166,21 +167,22 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         deadline = self.phase_started_at + 15
         while time.monotonic() < deadline:
             try:
-                self.write_install_admission(process_id, proof)
+                self.write_install_admission(process_id, proof, deadline)
             except FileNotFoundError:
                 time.sleep(min(0.1, max(0, deadline - time.monotonic())))
                 continue
             self.attest_pid(process_id)
             self.results.setdefault('app_install_admission', {})[phase] = {
                 **proof, 'package': ANDROID.PACKAGE, 'installExitCode': 0,
-                'services': 'PASS', 'descriptorBeforeSha256': before['fileSha256'],
-                'descriptorAfterSha256': self.install_descriptor['fileSha256'],
+                'services': 'PASS', 'descriptorBeforeInstallSha256': self.before_install_descriptor_sha,
+                'descriptorBeforeLaunchSha256': before['fileSha256'],
+                'descriptorBeforeAckSha256': self.install_descriptor['fileSha256'],
                 **app_identity,
             }
             return
         raise Failure(self.phase, 124, 'nessuna attesa di ammissione dal container nativo')
 
-    def write_install_admission(self, process_id, proof):
+    def write_install_admission(self, process_id, proof, deadline):
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         directories = []
         filename = f'{process_id}.json'
@@ -199,6 +201,9 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
                     json.dump(proof, stream)
                     stream.flush()
                     os.fsync(stream.fileno())
+                self.attest_pid(process_id)
+                if time.monotonic() >= deadline:
+                    raise Failure(self.phase, 124, 'budget ammissione esaurito prima del rilascio')
                 os.link(pending, filename, src_dir_fd=directory, dst_dir_fd=directory,
                         follow_symlinks=False)
             finally:
@@ -293,6 +298,13 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         if ANDROID.PACKAGE in apps:
             raise Failure(self.phase, 1, 'package già presente; nessuna reinstallazione')
 
+    def install_fixture(self, app):
+        self.require_fixture_absent()
+        if self.install_admission:
+            self.check_owner()
+            self.before_install_descriptor_sha = self.install_descriptor['fileSha256']
+        self.simctl(['install', self.serial, str(app)], 60)
+
     def execute(self):
         self.check_owner()
         _, self.revision = self.command(['git', 'rev-parse', 'HEAD'], 15)
@@ -312,8 +324,7 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         self.phase = 'journal-install-once'
         if self.install_admission:
             self.check_owner()
-        self.require_fixture_absent()
-        self.simctl(['install', self.serial, str(app)], 60)
+        self.install_fixture(app)
         identity = self.identity()
         if identity['bundle_sha256'] != bundle_digest(app):
             raise Failure(self.phase, 1, 'bundle installato diverso dalla build')

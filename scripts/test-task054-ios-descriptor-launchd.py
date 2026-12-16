@@ -176,6 +176,21 @@ class OwnedAppServicesTest(unittest.TestCase):
             self.assertEqual(fixture.execute(method=M.OWNED_NATIVE_INSTALL), 2)
             self.assertNotIn('installOwnerDescriptor', fixture.saved())
 
+    def test_native_install_does_not_boot_uuid_absent_from_initial_inventory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = AppServicesFixture(directory)
+            command = fixture.command
+
+            def missing(runner, arguments, timeout, capture=False, input_text=None):
+                result = command(runner, arguments, timeout, capture, input_text)
+                if arguments[:3] == ['xcrun', 'simctl', 'create']:
+                    fixture.exists = False
+                return result
+
+            fixture.command = missing
+            self.assertEqual(fixture.execute(method=M.OWNED_NATIVE_INSTALL), 2)
+            self.assertFalse(any(args[:3] == ['xcrun', 'simctl', 'boot'] for args, _ in fixture.calls))
+
     def test_stalled_environment_does_not_prevent_valid_owned_app_registry(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = AppServicesFixture(directory)

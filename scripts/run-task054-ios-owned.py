@@ -670,6 +670,8 @@ class IosOwnedRunner:
         if not self.record['device']:
             raise Failure(2, 'create non ha restituito un UUID verificabile')
         created_identity_matched = self.check_device(device, owned=True)
+        if readiness_attestation == OWNED_NATIVE_INSTALL and created_identity_matched is not True:
+            raise Failure(2, 'identità inventario iniziale non attestata')
         self.command(['xcrun', 'simctl', 'boot', device], 60)
         if not headless:
             self.command(['open', '-a', simulator, '--args', '-CurrentDeviceUDID', device], 60)
@@ -704,8 +706,6 @@ class IosOwnedRunner:
                 }
             self.persist()
         if readiness_attestation == OWNED_NATIVE_INSTALL:
-            if created_identity_matched is not True:
-                raise Failure(2, 'identità inventario iniziale non attestata')
             self.record['ready'] = False
             self.record['installOwnerDescriptor'] = self.native_install_descriptor(device)
         else:

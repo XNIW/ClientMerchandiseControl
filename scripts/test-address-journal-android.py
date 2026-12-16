@@ -232,7 +232,7 @@ with patch.object(runner, 'service_uri', return_value='http://127.0.0.1:1234/fix
                     if args[3:] == ['emu', 'avd', 'name']:
                         sequence.append('verify-device')
                         return (0, runner.avd_name + '\nOK')
-                    self.assertEqual(args[3:5], ['exec-out', 'run-as'])
+                    self.assertEqual(args[3:7], ['shell', '-T', '-n', 'run-as'])
                     sequence.append('export')
                     with tarfile.open(fileobj=kwargs['stdout_file'], mode='w') as archive:
                         for item in manifest:

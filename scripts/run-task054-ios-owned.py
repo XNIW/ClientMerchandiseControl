@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import runpy
 import signal
 import stat
 import subprocess
@@ -24,7 +25,8 @@ OWNED_ENVIRONMENT = 'owned-launchd-environment'
 OWNED_DESCRIPTOR = 'owned-descriptor-launchd'
 LEGACY_DESCRIPTOR_KIND = 'owned-descriptor-launchd.v2'
 DESCRIPTOR_KIND = 'owned-descriptor-launchd.v3'
-OWNED_DEVICE_TYPE = 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
+PROFILE = runpy.run_path(str(Path(__file__).with_name('ios-owned-simulator-profile.py')))
+OWNED_DEVICE_TYPE = PROFILE['DEFAULT_DEVICE']
 READINESS_BUDGET = 30
 READINESS_KIND = 'owned-launchd-environment.v1'
 SMOKE = ['flutter', 'test', 'integration_test/app_shell_smoke_test.dart',
@@ -454,7 +456,7 @@ class IosOwnedRunner:
                 any(not isinstance(value, str) or not value for value in context.values()) or
                 not re.fullmatch(r'[0-9a-f]{32}', record.get('nonce', '')) or
                 record.get('name') != PREFIX + record['nonce'] or
-                record.get('deviceType') != OWNED_DEVICE_TYPE or
+                not PROFILE['descriptor_profile_matches'](record) or
                 not isinstance(record.get('runtime'), str) or not re.fullmatch(
                     r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-26-[0-9]+(?:-[0-9]+)?',
                     record['runtime'])):
@@ -524,21 +526,30 @@ class IosOwnedRunner:
                 raise Failure(2, 'simulatore richiesto assente')
             return False
         if owned and (entry.get('name') != self.record['name'] or
-                      runtime != self.record['runtime']):
+                      runtime != self.record['runtime'] or
+                      ('simulatorProfile' in self.record and
+                       entry.get('deviceTypeIdentifier') != self.record['deviceType'])):
             raise Failure(2, 'ownership simulatore non coincide: nessuna mutazione')
         if ready and (not entry.get('isAvailable') or entry.get('state') != 'Booted'):
             raise Failure(2, 'simulatore richiesto non Booted/disponibile')
         return True
 
-    def prepare(self, headless=False, readiness_attestation='inventory', observe_descriptor=False):
+    def prepare(self, headless=False, readiness_attestation='inventory', observe_descriptor=False,
+                simulator_profile=None):
         self.record = {'schemaVersion': 1, 'nonce': uuid.uuid4().hex,
                        'device': None, 'creationStarted': False, 'cleanup': 'NOT_RUN'}
         if readiness_attestation not in ('inventory', OWNED_ENVIRONMENT, OWNED_DESCRIPTOR):
             raise Failure(2, 'metodo readiness non autorizzato')
+        if simulator_profile is not None and (simulator_profile != PROFILE['CI_PROFILE'] or
+                                               readiness_attestation != OWNED_DESCRIPTOR):
+            raise Failure(2, 'profilo Simulator richiesto senza readiness descriptor')
         if readiness_attestation != 'inventory':
             self.record['readinessMethod'] = readiness_attestation
         if readiness_attestation == OWNED_DESCRIPTOR:
             self.record['deviceType'] = OWNED_DEVICE_TYPE
+        if simulator_profile is not None:
+            self.record.update(simulatorProfile=simulator_profile, deviceType=PROFILE['CI_DEVICE'],
+                               runtime=PROFILE['CI_RUNTIME'], runtimeVersion=PROFILE['CI_RUNTIME_VERSION'])
         self.record['ownerContext'] = {key: os.environ.get(key) for key in OWNER_CONTEXT}
         self.record['name'] = PREFIX + self.record['nonce']
         if headless:
@@ -554,6 +565,11 @@ class IosOwnedRunner:
         available = [runtime for runtime in payload['runtimes']
                      if runtime.get('isAvailable') and runtime['identifier'].startswith(
                          'com.apple.CoreSimulator.SimRuntime.iOS-26-')]
+        if simulator_profile is not None:
+            available = [runtime for runtime in available if runtime['identifier'] == PROFILE['CI_RUNTIME']
+                         and runtime['version'] == PROFILE['CI_RUNTIME_VERSION']]
+            if len(available) != 1:
+                raise Failure(2, 'runtime iOS 26.2 del profilo richiesto assente o ambiguo')
         if not available:
             raise Failure(2, 'runtime iOS26 compatibile assente')
         runtime = max(available, key=lambda row: tuple(map(int, row['version'].split('.'))))
@@ -566,7 +582,7 @@ class IosOwnedRunner:
         creation_failure, device = None, ''
         try:
             device = self.command(['xcrun', 'simctl', 'create', self.record['name'],
-                                  'com.apple.CoreSimulator.SimDeviceType.iPhone-17',
+                                  self.record.get('deviceType', OWNED_DEVICE_TYPE),
                                   self.record['runtime']], 30, capture=True).strip()
         except Failure as error:
             creation_failure, device = error, error.output.strip()
@@ -634,6 +650,9 @@ class IosOwnedRunner:
         method = record.get('readinessMethod')
         if method is not None and method not in (OWNED_ENVIRONMENT, OWNED_DESCRIPTOR):
             raise Failure(2, 'receipt metodo readiness invalido')
+        if 'simulatorProfile' in record and (method != OWNED_DESCRIPTOR or
+                                             not PROFILE['descriptor_profile_matches'](record)):
+            raise Failure(2, 'receipt profilo Simulator invalido')
         if method == OWNED_ENVIRONMENT and record.get('ready'):
             expected = {
                 'kind': READINESS_KIND, 'bootstatusExitCode': 0,
@@ -648,7 +667,7 @@ class IosOwnedRunner:
             readback = record.get('descriptorReadback')
             if (record.get('bootstatusCompleted') is not True or
                     record.get('creationStarted') is not True or
-                    record.get('deviceType') != OWNED_DEVICE_TYPE or
+                    not PROFILE['descriptor_profile_matches'](record) or
                     not isinstance(readback, dict) or set(readback) != {'before', 'after'}):
                 raise Failure(2, 'receipt descriptor readiness non attestata')
             validate_descriptor_readback(readback['before'], record)
@@ -762,6 +781,7 @@ def main(argv=None):
     prepare.add_argument('--github-output')
     prepare.add_argument('--headless', action='store_true',
                          help='prepara il solo simulatore proprio via simctl, senza interfaccia GUI')
+    prepare.add_argument('--simulator-profile', choices=(PROFILE['CI_PROFILE'],))
     prepare.add_argument('--readiness-attestation',
                          choices=('inventory', OWNED_ENVIRONMENT, OWNED_DESCRIPTOR), default='inventory',
                          help='opt-in per-device; inventory globale resta il comportamento storico')
@@ -837,7 +857,8 @@ def main(argv=None):
                     device = runner.prepare(
                         headless=getattr(options, 'headless', False),
                         readiness_attestation=getattr(options, 'readiness_attestation', 'inventory'),
-                        observe_descriptor=getattr(options, 'observe_owned_descriptor', False))
+                        observe_descriptor=getattr(options, 'observe_owned_descriptor', False),
+                        simulator_profile=getattr(options, 'simulator_profile', None))
                     if options.action == 'prepare' and options.github_output:
                         with open(options.github_output, 'a') as output:
                             output.write('device_id=' + device + '\n')

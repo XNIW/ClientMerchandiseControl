@@ -162,6 +162,19 @@ class ReadinessObservationTest(unittest.TestCase):
             self.assertIsNone(TRACE.readiness_owner(self.record(), args[:-1] + ['getenv']))
             self.assertIsNone(TRACE.readiness_owner(self.record(), args + ['foreign']))
 
+    def test_explicit_ci_profile_binds_runtime_and_device_for_readiness_sampling(self):
+        args = ['xcrun', 'simctl', 'spawn', self.DEVICE, 'launchctl', 'managerpid']
+        record = self.record()
+        record.update(simulatorProfile='ios-26.2-iphone-16e',
+                      deviceType='com.apple.CoreSimulator.SimDeviceType.iPhone-16e',
+                      runtime='com.apple.CoreSimulator.SimRuntime.iOS-26-2', runtimeVersion='26.2')
+        with patch.dict(os.environ, self.CONTEXT):
+            self.assertEqual(TRACE.readiness_owner(record, args), self.DEVICE)
+            for change in ({'simulatorProfile': None}, {'runtimeVersion': '26.5'},
+                           {'deviceType': 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'}):
+                with self.subTest(change=change):
+                    self.assertIsNone(TRACE.readiness_owner({**record, **change}, args))
+
     def test_state_accepts_only_numeric_own_pid_parent_group_uid(self):
         observer = self.observer()
         good = f'123 {os.getpid()} 123 {os.geteuid()} S Fri Oct 16 00:00:00 2026\n'.encode()
@@ -345,7 +358,7 @@ class ReadinessObservationTest(unittest.TestCase):
                 self.assertEqual(PREFLIGHT.IOS.main(['prepare', '--receipt', str(receipt),
                     '--readiness-attestation', 'owned-descriptor-launchd', '--observe-readiness']), 124)
             owner.prepare.assert_called_once_with(headless=False,
-                readiness_attestation='owned-descriptor-launchd', observe_descriptor=False)
+            readiness_attestation='owned-descriptor-launchd', observe_descriptor=False, simulator_profile=None)
             self.assertIs(subprocess.Popen, original)
             self.assertTrue(receipt.with_suffix('.readiness.jsonl').is_file())
 

@@ -81,10 +81,12 @@ class DescriptorFixture(BASE.Fixture):
         return output
 
     def execute(self, action='prepare', method=M.OWNED_DESCRIPTOR, observe=False,
-                github_output=None, observation_effect=None, clock=None):
+                github_output=None, observation_effect=None, clock=None, simulator_profile=None):
         args = [action, '--receipt', str(self.path)]
         if action == 'prepare':
             args += ['--headless', '--readiness-attestation', method]
+            if simulator_profile is not None:
+                args += ['--simulator-profile', simulator_profile]
             if observe:
                 args += ['--observe-owned-descriptor']
         elif action == 'smoke':
@@ -142,6 +144,48 @@ class OwnedDescriptorLaunchdTest(unittest.TestCase):
             self.assertEqual(export.read_text(), 'device_id=' + BASE.DEVICE + '\n')
             self.assertEqual(fixture.record_before_boot['deviceType'], M.OWNED_DEVICE_TYPE)
             self.assertFalse(any(BASE.FOREIGN in args for args, _ in fixture.calls))
+
+    def test_explicit_ci_profile_selects_exact_runtime_and_device_before_spawn(self):
+        version = '26.2'
+        runtime = 'com.apple.CoreSimulator.SimRuntime.iOS-26-2'
+        device_type = 'com.apple.CoreSimulator.SimDeviceType.iPhone-16e'
+
+        class ProfileFixture(DescriptorFixture):
+            def command(self, runner, arguments, timeout, capture=False):
+                result = super().command(runner, arguments, timeout, capture)
+                if arguments[:4] == ['xcrun', 'simctl', 'list', 'runtimes']:
+                    catalog = json.loads(result)
+                    catalog['runtimes'].append({'identifier': runtime, 'version': version, 'isAvailable': True})
+                    catalog['runtimes'].append({'identifier': 'com.apple.CoreSimulator.SimRuntime.iOS-26-5',
+                                                'version': '26.5', 'isAvailable': True})
+                    return json.dumps(catalog)
+                if arguments[:4] == ['xcrun', 'simctl', 'list', 'devices']:
+                    payload = json.loads(result)
+                    devices = payload['devices'][BASE.RUNTIME]
+                    for entry in devices:
+                        if entry['udid'] == BASE.DEVICE:
+                            entry['deviceTypeIdentifier'] = device_type
+                    return json.dumps({'devices': {runtime: devices}})
+                return result
+
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = ProfileFixture(directory)
+            fixture.fields.update(runtime=runtime, deviceType=device_type)
+            self.assertEqual(fixture.execute(simulator_profile='ios-26.2-iphone-16e'), 0)
+            saved = fixture.saved()
+            self.assertEqual(saved['runtimeVersion'], version)
+            self.assertEqual(saved['deviceType'], device_type)
+            self.assertEqual(saved['readinessAttestation']['kind'], M.DESCRIPTOR_KIND)
+            self.assertIn((['xcrun', 'simctl', 'create', saved['name'], device_type, runtime], 30), fixture.calls)
+            self.assertEqual(len(fixture.spawns()), 1)
+            self.assertEqual(fixture.execute('cleanup'), 0)
+
+    def test_explicit_ci_profile_never_falls_back_to_another_catalog_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = DescriptorFixture(directory)
+            self.assertEqual(fixture.execute(simulator_profile='ios-26.2-iphone-16e'), 2)
+            self.assert_not_ready(fixture)
+            self.assertFalse(any(args[:3] == ['xcrun', 'simctl', 'create'] for args, _ in fixture.calls))
 
     def test_state_numeric_never_replaces_spawn(self):
         for state in (0, 3, 999):

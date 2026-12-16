@@ -13,6 +13,7 @@ import marshal
 import math
 import os
 import re
+import runpy
 import selectors
 import signal
 from pathlib import Path
@@ -24,6 +25,7 @@ import types
 
 
 _TIMEOUT_METHODS = ('communicate', '_communicate', '_check_timeout', 'wait', '_wait')
+_PROFILE = runpy.run_path(str(Path(__file__).with_name('ios-owned-simulator-profile.py')))
 # Exact types: an owner Failure or another custom cancellation must propagate.
 _DIAGNOSTIC_ERRORS = frozenset((OSError, FileNotFoundError, PermissionError,
     IsADirectoryError, NotADirectoryError, InterruptedError, ValueError, TypeError,
@@ -618,7 +620,7 @@ def readiness_owner(record, arguments):
             arguments != ['xcrun', 'simctl', 'spawn', device, 'launchctl', 'managerpid'] or
             record.get('name') != 'CMC-Task054-Owned-' + nonce or
             record.get('readinessMethod') != 'owned-descriptor-launchd' or
-            record.get('deviceType') != 'com.apple.CoreSimulator.SimDeviceType.iPhone-17' or
+            not _PROFILE['descriptor_profile_matches'](record) or
             not isinstance(record.get('runtime'), str) or not re.fullmatch(
                 r'com\.apple\.CoreSimulator\.SimRuntime\.iOS-26-[0-9]+(?:-[0-9]+)?', record['runtime']) or
             record.get('creationStarted') is not True or record.get('bootstatusCompleted') is not True or
@@ -655,7 +657,7 @@ def bootstatus_owner(record, arguments):
             arguments != ['xcrun', 'simctl', 'bootstatus', device, '-b'] or
             record.get('name') != 'CMC-Task054-Owned-' + nonce or
             record.get('readinessMethod') != 'owned-descriptor-launchd' or
-            record.get('deviceType') != 'com.apple.CoreSimulator.SimDeviceType.iPhone-17' or
+            not _PROFILE['descriptor_profile_matches'](record) or
             not isinstance(version, str) or not re.fullmatch(r'26\.[0-9]+(?:\.[0-9]+)?', version) or
             record.get('runtime') != 'com.apple.CoreSimulator.SimRuntime.iOS-' + version.replace('.', '-') or
             record.get('creationStarted') is not True or

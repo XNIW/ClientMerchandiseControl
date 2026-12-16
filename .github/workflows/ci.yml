@@ -253,6 +253,7 @@ jobs:
           python3 scripts/run-task054-ios-owned.py prepare \
             --receipt build/task054/ios-owned-receipt.json \
             --github-output "$GITHUB_OUTPUT" \
+            --simulator-profile ios-26.2-iphone-16e \
             --readiness-attestation owned-descriptor-launchd --observe-readiness --observe-bootstatus
 
       - name: Smoke iOS on the declared deployment target
@@ -497,6 +498,7 @@ jobs:
           mkdir -p build/task054
           python3 scripts/run-task054-ios-owned.py prepare \
             --receipt build/task054/ios-journal-owned-receipt.json \
+            --simulator-profile ios-26.2-iphone-16e \
             --readiness-attestation owned-descriptor-launchd \
             --trace-processes
       - name: Verify synthetic Keychain journal across two iOS processes

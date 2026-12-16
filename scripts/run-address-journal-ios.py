@@ -202,7 +202,8 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         self.private = Path(tempfile.mkdtemp(prefix='cmc-ios-journal-', dir=self.environment.get('RUNNER_TEMP')))
         self.phase = 'journal-build'
         self.command(['flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub',
-            '--target=' + ANDROID.TARGET, '--dart-define=ADDRESS_JOURNAL_RUN_ID=' + self.run_id], 600)
+            '--target=' + ANDROID.TARGET, '--dart-define=ADDRESS_JOURNAL_RUN_ID=' + self.run_id,
+            '--dart-define=ADDRESS_JOURNAL_IOS_SIMULATOR=true'], 600)
         app = self.repository / 'build/ios/iphonesimulator/Runner.app'
         self.phase = 'journal-install-once'
         _, inventory = self.simctl(['listapps', self.serial])

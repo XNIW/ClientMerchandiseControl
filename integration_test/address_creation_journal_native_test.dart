@@ -19,6 +19,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import 'support/native_framework_notice.dart';
+import 'support/native_journal_semantics.dart';
 
 const _apiVersion = 'address-journal-native-evidence.v2';
 const _failureApiVersion = 'address-journal-native-evidence.v7';
@@ -45,6 +46,16 @@ void main() {
   // solo dopo postTest e dopo report/cleanup native SDK, con Future atteso.
   tearDownAll(() => publisher.publish(binding));
   binding = _NativeAddressTestBinding(publisher);
+  if (Platform.isIOS &&
+      const bool.fromEnvironment('ADDRESS_JOURNAL_IOS_SIMULATOR')) {
+    setUpAll(() async {
+      // FlutterViewController enables the Simulator's accessibility bridge
+      // when the view appears. Its handle belongs to the test baseline.
+      final semanticsReady = waitForNativeJournalSemantics(binding);
+      runApp(const SizedBox.shrink());
+      await semanticsReady;
+    });
+  }
   testWidgets('journal indirizzo: persistenza nativa dopo processo terminato', (
     tester,
   ) async {

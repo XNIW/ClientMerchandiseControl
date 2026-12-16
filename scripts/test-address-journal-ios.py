@@ -38,6 +38,73 @@ class IosJournalTest(unittest.TestCase):
                     runner.check_owner()
             device.assert_not_called()
 
+    def test_install_admission_checks_exact_package_without_global_registry(self):
+        runner = self.runner('/fixture')
+        runner.install_admission = True
+        absent = (2, 'An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=2):\nNo such file or directory')
+        with patch.object(runner, 'simctl', return_value=absent) as simctl:
+            runner.require_fixture_absent()
+        simctl.assert_called_once_with(
+            ['get_app_container', runner.serial, M.ANDROID.PACKAGE, 'app'], check=False)
+        for result in ((0, '/owned/Runner.app'), (2, 'invalid device'), (124, 'timeout')):
+            with self.subTest(result=result), patch.object(runner, 'simctl', return_value=result):
+                with self.assertRaises(M.Failure):
+                    runner.require_fixture_absent()
+
+    def test_install_admission_publishes_to_owned_nonce_and_process_only_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(directory)
+            runner.data = Path(directory)
+            runner.install_admission = True
+            runner.install_descriptor = {'fileSha256': 'a' * 64}
+            runner.results['app_identity'] = {'bundle_sha256': 'b' * 64}
+            runner.phase_started_at = M.time.monotonic()
+            target = runner.data / 'Library/Application Support' / ('task054-ios-admission-' + runner.run_id)
+            target.mkdir(parents=True)
+            with patch.object(runner, 'check_owner'), patch.object(runner, 'attest_pid') as attest:
+                runner.admit_installed_fixture('seed', 123)
+                self.assertEqual(attest.call_count, 2)
+                result = json.loads((target / '123.json').read_text())
+                self.assertEqual(result, {'apiVersion': M.INSTALL_ADMISSION_VERSION,
+                    'runId': runner.run_id, 'processId': 123, 'device': runner.serial})
+                self.assertEqual(runner.results['app_install_admission']['seed']['services'], 'PASS')
+                with self.assertRaises(FileExistsError):
+                    runner.admit_installed_fixture('seed', 123)
+                self.assertFalse((target / '123.json.pending').exists())
+
+    def test_install_admission_never_writes_for_foreign_pid_or_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(directory)
+            runner.data = Path(directory)
+            runner.install_admission = True
+            runner.install_descriptor = {'fileSha256': 'a' * 64}
+            runner.results['app_identity'] = {'bundle_sha256': 'b' * 64}
+            runner.phase_started_at = M.time.monotonic()
+            parent = runner.data / 'Library/Application Support'
+            parent.mkdir(parents=True)
+            target = parent / ('task054-ios-admission-' + runner.run_id)
+            target.symlink_to(parent, target_is_directory=True)
+            with patch.object(runner, 'check_owner'), \
+                 patch.object(runner, 'attest_pid', side_effect=M.Failure('launch', 2, 'PID')):
+                with self.assertRaises(M.Failure):
+                    runner.admit_installed_fixture('seed', 123)
+            with patch.object(runner, 'check_owner'), patch.object(runner, 'attest_pid'):
+                with self.assertRaises(OSError):
+                    runner.admit_installed_fixture('seed', 123)
+            self.assertFalse((parent / '123.json').exists())
+            self.assertNotIn('app_install_admission', runner.results)
+
+    def test_native_install_admission_rejects_uuid_named_foreign_containers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = self.runner(directory)
+            runner.install_admission = True
+            outside = Path(directory) / 'foreign' / runner.serial
+            outside.mkdir(parents=True)
+            with patch.object(runner, 'simctl', return_value=(0, str(outside))), \
+                 patch.object(M.Path, 'home', return_value=Path(directory)):
+                with self.assertRaisesRegex(M.Failure, 'fuori dalla directory'):
+                    runner.identity()
+
     def test_no_terminate_when_pid_executable_is_not_the_owned_app(self):
         runner = self.runner('/fixture')
         with patch.object(runner, 'check_owner'), \

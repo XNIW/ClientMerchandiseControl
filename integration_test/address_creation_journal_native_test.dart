@@ -19,6 +19,7 @@ import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
 import 'support/native_framework_notice.dart';
+import 'support/ios_fixture_admission.dart';
 import 'support/native_journal_semantics.dart';
 
 const _apiVersion = 'address-journal-native-evidence.v2';
@@ -52,8 +53,13 @@ void main() {
       // FlutterViewController enables the Simulator's accessibility bridge
       // when the view appears. Its handle belongs to the test baseline.
       final semanticsReady = waitForNativeJournalSemantics(binding);
+      final admission = requiresIosFixtureAdmission
+          ? waitForIosFixtureAdmission(
+              const String.fromEnvironment('ADDRESS_JOURNAL_RUN_ID'),
+            )
+          : Future<void>.value();
       runApp(const SizedBox.shrink());
-      await semanticsReady;
+      await Future.wait([semanticsReady, admission]);
     });
   }
   testWidgets('journal indirizzo: persistenza nativa dopo processo terminato', (

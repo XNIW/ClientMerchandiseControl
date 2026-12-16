@@ -250,7 +250,7 @@ jobs:
             --receipt build/task054/ios-owned-receipt.json \
             --github-output "$GITHUB_OUTPUT" \
             --simulator-profile ios-26.2-iphone-16e \
-            --readiness-attestation owned-descriptor-app-services --trace-processes
+            --headless --readiness-attestation owned-descriptor-native-install --trace-processes
 
       - name: Build iOS Simulator
         run: flutter build ios --simulator --debug
@@ -502,7 +502,7 @@ jobs:
           python3 scripts/run-task054-ios-owned.py prepare \
             --receipt build/task054/ios-journal-owned-receipt.json \
             --simulator-profile ios-26.2-iphone-16e \
-            --readiness-attestation owned-descriptor-app-services \
+            --headless --readiness-attestation owned-descriptor-native-install \
             --trace-processes
       - name: Verify synthetic Keychain journal across two iOS processes
         run: >-

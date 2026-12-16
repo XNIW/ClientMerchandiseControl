@@ -149,6 +149,33 @@ class AppServicesFixture(DescriptorFixture):
 
 
 class OwnedAppServicesTest(unittest.TestCase):
+    def test_native_install_admission_preserves_identity_without_calling_stalled_registry(self):
+        with tempfile.TemporaryDirectory() as old_directory, tempfile.TemporaryDirectory() as directory:
+            old = AppServicesFixture(old_directory)
+            old.listapps_failure = M.Failure(124, 'registro app in stallo')
+            self.assertEqual(old.execute(method=M.OWNED_APP_SERVICES), 124)
+            new = AppServicesFixture(directory)
+            new.listapps_failure = old.listapps_failure
+            self.assertEqual(new.execute(method=M.OWNED_NATIVE_INSTALL), 0)
+            record = new.saved()
+            self.assertIs(record['bootstatusCompleted'], True)
+            self.assertIs(record['ready'], False)
+            self.assertEqual(record['launchMode'], 'headless')
+            self.assertEqual(record['installOwnerDescriptor']['descriptorRead'], 'PASS')
+            self.assertEqual(record['installOwnerDescriptor']['nativeApp'], 'NOT_RUN')
+            self.assertNotIn('readinessAttestation', record)
+            self.assertFalse(any(args[0] == 'open' or args[:3] in (
+                ['xcrun', 'simctl', 'spawn'], ['xcrun', 'simctl', 'listapps'])
+                for args, _ in new.calls))
+            self.assertEqual(new.execute(action='smoke'), 2)
+
+    def test_native_install_does_not_prepare_mismatched_runtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = AppServicesFixture(directory)
+            fixture.fields['runtime'] = 'com.apple.CoreSimulator.SimRuntime.iOS-26-6'
+            self.assertEqual(fixture.execute(method=M.OWNED_NATIVE_INSTALL), 2)
+            self.assertNotIn('installOwnerDescriptor', fixture.saved())
+
     def test_stalled_environment_does_not_prevent_valid_owned_app_registry(self):
         with tempfile.TemporaryDirectory() as directory:
             fixture = AppServicesFixture(directory)

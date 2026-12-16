@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:test_api/src/backend/invoker.dart' show Invoker;
 
 import 'app_shell_smoke_test.dart' show registerAppShellSmoke;
+import 'support/ios_fixture_admission.dart';
 import 'support/native_journal_semantics.dart';
 
 const _runId = String.fromEnvironment('CMC_NATIVE_SMOKE_RUN_ID');
@@ -57,8 +58,11 @@ void main() {
     receiptDirectory = directory;
     await _publish(directory, 'engine', {'status': 'PASS'});
     final semanticsReady = waitForNativeJournalSemantics(binding);
+    final admission = requiresIosFixtureAdmission
+        ? waitForIosFixtureAdmission(_runId)
+        : Future<void>.value();
     runApp(const SizedBox.shrink());
-    await semanticsReady;
+    await Future.wait([semanticsReady, admission]);
   });
   registerAppShellSmoke(binding);
 }

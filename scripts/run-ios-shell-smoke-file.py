@@ -84,7 +84,8 @@ class IosShellSmokeFileRunner(JOURNAL['IosJournalRunner']):
         self.phase = 'smoke-' + phase
         path = self.data / 'Library' / 'Application Support' / (
             'task054-ios-smoke-' + self.run_id) / (phase + '.json')
-        deadline = min(self.deadline, time.monotonic() + timeout)
+        started = self.phase_started_at if phase == 'engine' and self.install_admission else time.monotonic()
+        deadline = min(self.deadline, started + timeout)
         while time.monotonic() < deadline:
             self.attest_pid(process_id)
             try:
@@ -109,8 +110,9 @@ class IosShellSmokeFileRunner(JOURNAL['IosJournalRunner']):
         self.private = Path(tempfile.mkdtemp(prefix='cmc-ios-smoke-',
                                             dir=self.environment.get('RUNNER_TEMP')))
         self.phase = 'smoke-build'
+        admission = [JOURNAL['INSTALL_ADMISSION_DEFINE']] if self.install_admission else []
         self.command(['flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub',
-            '--target=' + TARGET, '--dart-define=CMC_NATIVE_SMOKE_RUN_ID=' + self.run_id], 600)
+            '--target=' + TARGET, '--dart-define=CMC_NATIVE_SMOKE_RUN_ID=' + self.run_id, *admission], 600)
         app = self.repository / 'build/ios/iphonesimulator/Runner.app'
         self.phase = 'smoke-install'
         self.check_owner()
@@ -121,6 +123,7 @@ class IosShellSmokeFileRunner(JOURNAL['IosJournalRunner']):
             raise Failure(self.phase, 1, 'bundle installato diverso dalla build smoke')
         self.results['app_identity'] = identity
         process_id, self.logs = self.launch('app')
+        self.admit_installed_fixture('app', process_id)
         self.results['engine'] = self.await_receipt('engine', process_id, 30)
         self.results['terminal'] = self.await_receipt('terminal', process_id, 150)
         if self.identity() != identity:

@@ -25,6 +25,8 @@ OWNED_ENVIRONMENT = 'owned-launchd-environment'
 OWNED_DESCRIPTOR = 'owned-descriptor-launchd'
 OWNED_APP_SERVICES = 'owned-descriptor-app-services'
 DESCRIPTOR_METHODS = (OWNED_DESCRIPTOR, OWNED_APP_SERVICES)
+OWNED_NATIVE_INSTALL = 'owned-descriptor-native-install'
+DESCRIPTOR_PROFILES = (*DESCRIPTOR_METHODS, OWNED_NATIVE_INSTALL)
 LEGACY_DESCRIPTOR_KIND = 'owned-descriptor-launchd.v2'
 DESCRIPTOR_KIND = 'owned-descriptor-launchd.v3'
 LEGACY_APP_SERVICES_KIND = 'owned-descriptor-app-services.v1'
@@ -470,12 +472,12 @@ class IosOwnedRunner:
         }
         return True
 
-    def check_owned_descriptor(self, device):
+    def require_descriptor_context(self, device):
         record = self.record
         context = {key: os.environ.get(key) for key in OWNER_CONTEXT}
         if (record is None or not isinstance(record.get('device'), str) or
                 device.lower() != record['device'].lower() or
-                record.get('readinessMethod') not in DESCRIPTOR_METHODS or
+                record.get('readinessMethod') not in DESCRIPTOR_PROFILES or
                 record.get('creationStarted') is not True or
                 record.get('bootstatusCompleted') is not True or
                 record.get('cleanup') != 'NOT_RUN' or
@@ -493,6 +495,22 @@ class IosOwnedRunner:
         if ('ownedDescriptorObservation' in record and
                 (not isinstance(observation, dict) or observation.get('descriptorRead') != 'PASS')):
             raise Failure(2, 'osservazione descriptor fallita: nessuna promozione')
+        return record
+
+    def native_install_descriptor(self, device):
+        deadline = time.monotonic() + READINESS_BUDGET
+        record = self.require_descriptor_context(device)
+        if (record.get('readinessMethod') != OWNED_NATIVE_INSTALL or
+                record.get('launchMode') != 'headless' or record.get('ready') is not False):
+            raise Failure(2, 'device non qualificato per installazione nativa')
+        observation = owned_descriptor_observation(record)
+        validate_descriptor_readback(observation, record)
+        if time.monotonic() >= deadline:
+            raise Failure(124, 'budget descriptor per installazione esaurito')
+        return observation
+
+    def check_owned_descriptor(self, device):
+        record = self.require_descriptor_context(device)
         was_ready = record.get('ready') is True
         record['ready'] = False
         record.pop('readinessAttestation', None)
@@ -568,6 +586,9 @@ class IosOwnedRunner:
         if ready and owned and self.record is not None and \
                 self.record.get('readinessMethod') in DESCRIPTOR_METHODS:
             return self.check_owned_descriptor(device)
+        if ready and owned and self.record is not None and \
+                self.record.get('readinessMethod') == OWNED_NATIVE_INSTALL:
+            raise Failure(2, 'i servizi app richiedono installazione e processo nativi')
         entry, runtime = self.device_record(device)
         self.observed_device_state = entry.get('state') if entry else None
         if entry is None:
@@ -587,14 +608,16 @@ class IosOwnedRunner:
                 simulator_profile=None):
         self.record = {'schemaVersion': 1, 'nonce': uuid.uuid4().hex,
                        'device': None, 'creationStarted': False, 'cleanup': 'NOT_RUN'}
-        if readiness_attestation not in ('inventory', OWNED_ENVIRONMENT, *DESCRIPTOR_METHODS):
+        if readiness_attestation not in ('inventory', OWNED_ENVIRONMENT, *DESCRIPTOR_PROFILES):
             raise Failure(2, 'metodo readiness non autorizzato')
+        if readiness_attestation == OWNED_NATIVE_INSTALL and not headless:
+            raise Failure(2, 'installazione nativa richiede un simulatore headless')
         if simulator_profile is not None and (simulator_profile != PROFILE['CI_PROFILE'] or
-                                               readiness_attestation not in DESCRIPTOR_METHODS):
+                                               readiness_attestation not in DESCRIPTOR_PROFILES):
             raise Failure(2, 'profilo Simulator richiesto senza readiness descriptor')
         if readiness_attestation != 'inventory':
             self.record['readinessMethod'] = readiness_attestation
-        if readiness_attestation in DESCRIPTOR_METHODS:
+        if readiness_attestation in DESCRIPTOR_PROFILES:
             self.record['deviceType'] = OWNED_DEVICE_TYPE
         if simulator_profile is not None:
             self.record.update(simulatorProfile=simulator_profile, deviceType=PROFILE['CI_DEVICE'],
@@ -604,11 +627,12 @@ class IosOwnedRunner:
         if headless:
             self.record['launchMode'] = 'headless'
         self.persist(exclusive=True)  # Nessuna creazione se la receipt esiste.
-        developer = os.environ.get('DEVELOPER_DIR') or self.command(
-            ['xcode-select', '-p'], 15, capture=True).strip()
-        simulator = developer + '/Applications/Simulator.app'
-        if not headless and not Path(simulator).is_dir():
-            raise Failure(2, 'Simulator.app assente nella toolchain selezionata')
+        if not headless:
+            developer = os.environ.get('DEVELOPER_DIR') or self.command(
+                ['xcode-select', '-p'], 15, capture=True).strip()
+            simulator = developer + '/Applications/Simulator.app'
+            if not Path(simulator).is_dir():
+                raise Failure(2, 'Simulator.app assente nella toolchain selezionata')
         payload = json.loads(self.command(['xcrun', 'simctl', 'list', 'runtimes',
                                           '--json'], 30, capture=True))
         available = [runtime for runtime in payload['runtimes']
@@ -679,8 +703,14 @@ class IosOwnedRunner:
                     'errorType': type(error).__name__,
                 }
             self.persist()
-        self.check_device(device, ready=True, owned=True)
-        self.record['ready'] = True
+        if readiness_attestation == OWNED_NATIVE_INSTALL:
+            if created_identity_matched is not True:
+                raise Failure(2, 'identità inventario iniziale non attestata')
+            self.record['ready'] = False
+            self.record['installOwnerDescriptor'] = self.native_install_descriptor(device)
+        else:
+            self.check_device(device, ready=True, owned=True)
+            self.record['ready'] = True
         self.persist()
         return device
 
@@ -697,11 +727,17 @@ class IosOwnedRunner:
         if record.get('ownerContext') != {key: os.environ.get(key) for key in OWNER_CONTEXT}:
             raise Failure(2, 'receipt di altra run/job/revisione: nessuna mutazione')
         method = record.get('readinessMethod')
-        if method is not None and method not in (OWNED_ENVIRONMENT, *DESCRIPTOR_METHODS):
+        if method is not None and method not in (OWNED_ENVIRONMENT, *DESCRIPTOR_PROFILES):
             raise Failure(2, 'receipt metodo readiness invalido')
-        if 'simulatorProfile' in record and (method not in DESCRIPTOR_METHODS or
+        if 'simulatorProfile' in record and (method not in DESCRIPTOR_PROFILES or
                                              not PROFILE['descriptor_profile_matches'](record)):
             raise Failure(2, 'receipt profilo Simulator invalido')
+        if method == OWNED_NATIVE_INSTALL:
+            if ('readinessAttestation' in record or
+                    record.get('launchMode') != 'headless' or record.get('ready') is True):
+                raise Failure(2, 'receipt installazione nativa invalida')
+            if 'installOwnerDescriptor' in record:
+                validate_descriptor_readback(record['installOwnerDescriptor'], record)
         if method == OWNED_ENVIRONMENT and record.get('ready'):
             expected = {
                 'kind': READINESS_KIND, 'bootstatusExitCode': 0,
@@ -837,7 +873,7 @@ def main(argv=None):
                          help='prepara il solo simulatore proprio via simctl, senza interfaccia GUI')
     prepare.add_argument('--simulator-profile', choices=(PROFILE['CI_PROFILE'],))
     prepare.add_argument('--readiness-attestation',
-                         choices=('inventory', OWNED_ENVIRONMENT, *DESCRIPTOR_METHODS), default='inventory',
+                         choices=('inventory', OWNED_ENVIRONMENT, *DESCRIPTOR_PROFILES), default='inventory',
                          help='opt-in per-device; inventory globale resta il comportamento storico')
     prepare.add_argument('--observe-owned-descriptor', action='store_true',
                          help='osserva solo metadata del UUID creato; non sostituisce readiness')
@@ -917,7 +953,11 @@ def main(argv=None):
                         with open(options.github_output, 'a') as output:
                             output.write('device_id=' + device + '\n')
                     if options.action == 'prepare':
-                        print('READY: simulatore proprio preparato per smoke e visual', flush=True)
+                        if options.readiness_attestation == OWNED_NATIVE_INSTALL:
+                            print('PASS: identità boot del simulatore attestata per installazione nativa',
+                                  flush=True)
+                        else:
+                            print('READY: simulatore proprio preparato per smoke e visual', flush=True)
                 if options.action == 'smoke':
                     runner.smoke(device if standalone else options.device)
             except (Failure, OSError, ValueError, KeyError) as error:

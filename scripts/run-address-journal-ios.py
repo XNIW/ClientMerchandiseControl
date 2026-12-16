@@ -29,6 +29,8 @@ def module(name, filename):
 ANDROID = module('journal_android_contract', 'run-address-journal-android.py')
 IOS = module('journal_ios_owner', 'run-task054-ios-owned.py')
 Failure = ANDROID.Failure
+INSTALL_ADMISSION_DEFINE = '--dart-define=CMC_IOS_NATIVE_INSTALL_ADMISSION=true'
+INSTALL_ADMISSION_VERSION = 'ios-native-install-admission.v1'
 
 
 def bundle_digest(bundle):
@@ -68,19 +70,31 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         self.executable = None
         self.diagnostics = {}
         self.current_probe = None
+        self.install_admission = False
+        self.install_descriptor = None
+        self.phase_started_at = None
 
     def owner_command(self, arguments, timeout, capture=False, input_text=None):
         return self.command(arguments, timeout, capture=True, input_text=input_text)[1]
 
     def check_owner(self):
+        previous = self.owner.record
         self.owner.load()
         record = self.owner.record
-        if not record.get('ready') or record.get('cleanup') != 'NOT_RUN' or record.get('processCleanupFailed'):
+        if previous is not None and any(previous.get(key) != record.get(key)
+               for key in ('device', 'nonce', 'readinessMethod')):
+            raise Failure(self.phase, 2, 'identità della receipt iOS cambiata')
+        self.install_admission = record.get('readinessMethod') == IOS.OWNED_NATIVE_INSTALL
+        admitted = 'installOwnerDescriptor' in record if self.install_admission else record.get('ready')
+        if not admitted or record.get('cleanup') != 'NOT_RUN' or record.get('processCleanupFailed'):
             raise Failure(self.phase, 2, 'receipt iOS non pronta')
         self.serial = record['device']
         if self.expected_device is not None and self.serial.lower() != self.expected_device.lower():
             raise Failure(self.phase, 2, 'UUID fixture diverso dal device proprio richiesto')
-        self.owner.check_device(self.serial, ready=True, owned=True)
+        if self.install_admission:
+            self.install_descriptor = self.owner.native_install_descriptor(self.serial)
+        else:
+            self.owner.check_device(self.serial, ready=True, owned=True)
 
     def simctl(self, arguments, timeout=30, *, check=True):
         return self.command(['xcrun', 'simctl'] + arguments, timeout, check=check)
@@ -92,12 +106,18 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         for container in (app, data):
             if not container.is_dir() or self.serial.lower() not in [p.lower() for p in container.parts]:
                 raise Failure(self.phase, 1, 'container non appartenente al simulatore proprio')
+        if self.install_admission:
+            root = (Path.home() / 'Library/Developer/CoreSimulator/Devices').resolve()
+            containers = root / self.serial / 'data/Containers'
+            if (containers / 'Bundle/Application' not in app.parents or
+                    containers / 'Data/Application' not in data.parents):
+                raise Failure(self.phase, 1, 'container fuori dalla directory del simulatore attestato')
         info = plistlib.loads((app / 'Info.plist').read_bytes())
         executable = info.get('CFBundleExecutable', '')
         if info.get('CFBundleIdentifier') != ANDROID.PACKAGE or not re.fullmatch(r'[A-Za-z0-9_-]+', executable):
             raise Failure(self.phase, 1, 'bundle installato non valido')
         binary = app / executable
-        if not binary.is_file():
+        if not binary.is_file() or self.install_admission and binary.is_symlink():
             raise Failure(self.phase, 1, 'binario installato assente')
         self.app, self.data, self.executable = app, data, binary
         return {'bundle_sha256': bundle_digest(app),
@@ -128,7 +148,64 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
             raise Failure(self.phase, 1, 'launch non restituisce il PID atteso')
         process_id = int(match.group(1))
         self.attest_pid(process_id)
+        self.phase_started_at = time.monotonic()
         return process_id, (stdout, stderr)
+
+    def admit_installed_fixture(self, phase, process_id):
+        if not self.install_admission:
+            return
+        self.phase = f'{self.fixture_name}-{phase}-install-admission'
+        before = self.install_descriptor
+        app_identity = self.results['app_identity']
+        self.check_owner()
+        self.attest_pid(process_id)
+        proof = {
+            'apiVersion': INSTALL_ADMISSION_VERSION, 'runId': self.run_id,
+            'processId': process_id, 'device': self.serial,
+        }
+        deadline = self.phase_started_at + 15
+        while time.monotonic() < deadline:
+            try:
+                self.write_install_admission(process_id, proof)
+            except FileNotFoundError:
+                time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+                continue
+            self.attest_pid(process_id)
+            self.results.setdefault('app_install_admission', {})[phase] = {
+                **proof, 'package': ANDROID.PACKAGE, 'installExitCode': 0,
+                'services': 'PASS', 'descriptorBeforeSha256': before['fileSha256'],
+                'descriptorAfterSha256': self.install_descriptor['fileSha256'],
+                **app_identity,
+            }
+            return
+        raise Failure(self.phase, 124, 'nessuna attesa di ammissione dal container nativo')
+
+    def write_install_admission(self, process_id, proof):
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        directories = []
+        filename = f'{process_id}.json'
+        pending = f'{filename}.pending'
+        try:
+            directories.append(os.open(self.data, flags))
+            for name in ('Library', 'Application Support', 'task054-ios-admission-' + self.run_id):
+                directories.append(os.open(name, flags, dir_fd=directories[-1]))
+            if any(os.fstat(fd).st_uid != os.geteuid() for fd in directories):
+                raise Failure(self.phase, 2, 'directory di ammissione non propria')
+            directory = directories[-1]
+            descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                                 0o600, dir_fd=directory)
+            try:
+                with os.fdopen(descriptor, 'w') as stream:
+                    json.dump(proof, stream)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.link(pending, filename, src_dir_fd=directory, dst_dir_fd=directory,
+                        follow_symlinks=False)
+            finally:
+                os.unlink(pending, dir_fd=directory)
+        finally:
+            for directory in reversed(directories):
+                os.close(directory)
 
     def log_metadata(self, logs):
         payloads = []
@@ -199,6 +276,14 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         self.results['seed_terminated'] = 'PASS'
 
     def require_fixture_absent(self):
+        if self.install_admission:
+            code, output = self.simctl(['get_app_container', self.serial, ANDROID.PACKAGE, 'app'],
+                                       check=False)
+            if code == 0:
+                raise Failure(self.phase, 1, 'package già presente; nessuna reinstallazione')
+            if code != 2 or '(domain=NSPOSIXErrorDomain, code=2)' not in output:
+                raise Failure(self.phase, 1, 'assenza del package non dimostrata')
+            return
         _, inventory = self.simctl(['listapps', self.serial])
         _, converted = self.command(['plutil', '-convert', 'json', '-o', '-', '--', '-'],
             15, input_text=inventory)
@@ -219,11 +304,14 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         self.owns_output = True
         self.private = Path(tempfile.mkdtemp(prefix='cmc-ios-journal-', dir=self.environment.get('RUNNER_TEMP')))
         self.phase = 'journal-build'
+        admission = [INSTALL_ADMISSION_DEFINE] if self.install_admission else []
         self.command(['flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub',
             '--target=' + ANDROID.TARGET, '--dart-define=ADDRESS_JOURNAL_RUN_ID=' + self.run_id,
-            '--dart-define=ADDRESS_JOURNAL_IOS_SIMULATOR=true'], 600)
+            '--dart-define=ADDRESS_JOURNAL_IOS_SIMULATOR=true', *admission], 600)
         app = self.repository / 'build/ios/iphonesimulator/Runner.app'
         self.phase = 'journal-install-once'
+        if self.install_admission:
+            self.check_owner()
         self.require_fixture_absent()
         self.simctl(['install', self.serial, str(app)], 60)
         identity = self.identity()
@@ -231,6 +319,7 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
             raise Failure(self.phase, 1, 'bundle installato diverso dalla build')
         self.results['app_identity'] = identity
         seed, logs = self.launch('seed')
+        self.admit_installed_fixture('seed', seed)
         self.drive('seed', seed, seed, logs)
         self.stop_seed(seed)
         if self.identity() != identity:
@@ -238,6 +327,7 @@ class IosJournalRunner(ANDROID.OWNED.AndroidVisualRunner):
         recover, logs = self.launch('recover')
         if recover == seed:
             raise Failure(self.phase, 1, 'PID riutilizzato; restart non attestabile')
+        self.admit_installed_fixture('recover', recover)
         self.drive('recover', recover, seed, logs)
         if self.identity() != identity:
             raise Failure(self.phase, 1, 'bundle/container variati durante recover')

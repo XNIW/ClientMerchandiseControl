@@ -25,7 +25,8 @@ class IosAddressJournalFileRunner(ADDRESS.IosJournalRunner):
         try:
             relative = FILE.receipt_relative_path(self.run_id, phase)
             path = self.data / 'Library' / 'Application Support' / relative
-            deadline = time.monotonic() + FILE.PHASE_TIMEOUT
+            started = self.phase_started_at if self.install_admission else time.monotonic()
+            deadline = started + FILE.PHASE_TIMEOUT
             while time.monotonic() < deadline:
                 self.attest_pid(process_id)
                 if path.is_file():

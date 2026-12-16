@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_driver/flutter_driver.dart';
+import 'package:integration_test/common.dart' show Response;
 import 'package:integration_test/integration_test_driver_extended.dart';
 
 import '../integration_test/support/os_frame_sync.dart';
@@ -14,8 +16,13 @@ Future<void> main() async {
   await output.create(recursive: true);
   final platform = Platform.environment['CMC_OS_FRAME_PLATFORM'];
   final device = Platform.environment['CMC_OS_FRAME_DEVICE'];
+  final androidSpool =
+      Platform.environment['CMC_ANDROID_VISUAL_SPOOL'] == 'true';
   if ((platform == null) != (device == null)) {
     throw StateError('BLOCKED: configurazione OS frame incompleta');
+  }
+  if (androidSpool && platform != 'android') {
+    throw StateError('FAIL: spool visuale richiede Android');
   }
   final driver = await connectVisualDriver(platform);
   StreamSubscription<dynamic>? osFrames;
@@ -128,6 +135,32 @@ Future<void> main() async {
         final request = pending.json?['pending'];
         if (request is Map) await handleRequest(request);
       }
+    }
+    if (androidSpool) {
+      final watch = Stopwatch()..start();
+      final payload = await driver.requestData(null);
+      final response = Response.fromJson(payload);
+      await settleOsJobs();
+      if (!response.allTestsPassed) {
+        throw StateError(response.formattedFailureDetails);
+      }
+      final screenshots = response.data?['screenshots'];
+      if (screenshots is! List || screenshots.isEmpty) {
+        throw StateError('FAIL: manifest frame Flutter assente');
+      }
+      final receipt = File('${output.parent.path}/android-visual-driver.json');
+      final temporary = await File('${receipt.path}.tmp').writeAsString(
+        jsonEncode(<String, Object>{
+          'screenshots': screenshots,
+          'responseBytes': utf8.encode(payload).length,
+        }),
+        flush: true,
+      );
+      await temporary.rename(receipt.path);
+      stdout.writeln(
+        'PASS: RequestData e drain OS in ${watch.elapsedMilliseconds} ms',
+      );
+      return;
     }
     await integrationDriver(
       driver: driver,

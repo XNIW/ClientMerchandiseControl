@@ -2,11 +2,13 @@
 """Processi/SDK simulati: verifica ownership e failure, senza build o emulatori."""
 import hashlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -64,7 +66,8 @@ class AndroidVisualRunnerTest(unittest.TestCase):
 
     def execute(self, failure=None, cleanup_failure=False, foreign=False,
                 early_exit=False, wrong_api=False, capture_count=137,
-                emulator_install_failure=False, capture_failure_emulator_exit=None):
+                emulator_install_failure=False, capture_failure_emulator_exit=None,
+                archive_fault=None):
         calls = []
         environments = []
         emulator = Mock(pid=12345)
@@ -75,6 +78,10 @@ class AndroidVisualRunnerTest(unittest.TestCase):
             runner.environment = {'ANDROID_HOME': '/fake/sdk', 'RUNNER_TEMP': directory}
             owned_paths = []
             sdk_installed = []
+            image = b'\x89PNG\r\n\x1a\ntransport fixture'
+            manifest = [{'screenshotName': f'{index:02d}-fake', 'byteLength': len(image),
+                         'sha256': hashlib.sha256(image).hexdigest()}
+                        for index in range(1, capture_count + 1)]
 
             def executable(path, _mode):
                 if str(path) == '/fake/sdk/emulator/emulator':
@@ -125,8 +132,25 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 elif arguments[:2] == ['bash', 'scripts/test-task054-visual.sh'] and not child.returncode:
                     captures = Path(kwargs['env']['CMC_VISUAL_OUTPUT_DIR'])
                     captures.mkdir(parents=True)
-                    for index in range(capture_count):
-                        (captures / f'fake-{index}.png').write_bytes(b'fake')
+                    if archive_fault != 'no-ack':
+                        (captures.parent / 'android-visual-driver.json').write_text(
+                            json.dumps({'screenshots': manifest, 'responseBytes': 20000}))
+                elif 'exec-out' in arguments and not child.returncode:
+                    self.assertEqual(arguments[1:4], ['-s', runner.serial, 'exec-out'])
+                    with tarfile.open(fileobj=kwargs['stdout'], mode='w') as archive:
+                        frames = [f"./{item['screenshotName']}.png" for item in manifest]
+                        if archive_fault == 'missing':
+                            frames.pop()
+                        if archive_fault == 'unexpected-path':
+                            frames.append('../outside.png')
+                        if archive_fault == 'duplicate':
+                            frames.append(frames[0])
+                        for index, name in enumerate(frames):
+                            data = (image[:-1] + b'!' if index == 0 and archive_fault == 'digest'
+                                    else image)
+                            entry = tarfile.TarInfo(name)
+                            entry.size = len(data)
+                            archive.addfile(entry, io.BytesIO(data))
                 elif arguments[-6:] == ['cmd', 'package', 'list', 'packages', '-U', 'com.xniw.clientmerchandisecontrol']:
                     output = 'package:com.xniw.clientmerchandisecontrol uid:10123'
                 elif arguments[-3:] == ['pm', 'path', 'com.xniw.clientmerchandisecontrol']:
@@ -155,6 +179,13 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 self.assertTrue(all(not path.exists() for path in owned_paths))
                 self.assertEqual(code, receipt['exit_code'])
                 self.assertEqual(receipt['evidence_level'], 'native_android_fixture')
+                visible = Path(directory) / 'build/task054/visual'
+                if receipt['capture_count'] == 137:
+                    self.assertEqual(len(list(visible.glob('*.png'))), 137)
+                    self.assertEqual((visible / '01-fake.png').read_bytes(), image)
+                else:
+                    self.assertFalse(any(visible.glob('*.png')))
+                self.assertFalse((visible.parent / 'outside.png').exists())
                 killed = kill.call_args_list
         return code, calls, environments, killed, receipt, runner
 
@@ -165,6 +196,7 @@ class AndroidVisualRunnerTest(unittest.TestCase):
         self.assertIsNone(receipt['emulator_before_cleanup'])
         self.assertEqual(receipt['revision'], 'a' * 40)
         self.assertEqual(receipt['capture_count'], 137)
+        self.assertEqual(len(receipt['capture_manifest']['screenshots']), 137)
         build_index = next(index for index, args in enumerate(calls)
             if args[:2] == ['bash', 'scripts/build-task054-android-visual.sh'])
         emulator_index = next(index for index, args in enumerate(calls) if '-avd' in args)
@@ -174,6 +206,7 @@ class AndroidVisualRunnerTest(unittest.TestCase):
         self.assertLess(emulator_index, drive_index)
         self.assertEqual(environments[drive_index]['CMC_OS_FRAME_PLATFORM'], 'android')
         self.assertEqual(environments[drive_index]['CMC_OS_FRAME_DEVICE'], runner.serial)
+        self.assertEqual(environments[drive_index]['CMC_ANDROID_VISUAL_SPOOL'], 'true')
         self.assertTrue(1 <= int(environments[drive_index]['CMC_TASK054_VISUAL_TIMEOUT_SECONDS']) <= 900)
         self.assertTrue(receipt['build_before_emulator'])
         self.assertEqual(receipt['fixture_apk_sha256'],
@@ -194,6 +227,16 @@ class AndroidVisualRunnerTest(unittest.TestCase):
             str(runner.owned_directory / 'avd'))
         self.assertNotIn('HOME', environments[-1])
         self.assertFalse(any('kill-server' in args or 'kill' in args for args in calls))
+
+    def test_bad_frame_transport_or_missing_ack_cannot_publish_partial_corpus(self):
+        for fault in ('missing', 'unexpected-path', 'duplicate', 'digest', 'no-ack'):
+            with self.subTest(fault=fault):
+                code, calls, _, _, receipt, _ = self.execute(archive_fault=fault)
+                self.assertEqual(code, 1)
+                self.assertEqual(receipt['failed_phase'], 'capture-completeness')
+                self.assertEqual(receipt['cleanup'], 'PASS')
+                self.assertIsNone(receipt['capture_manifest'])
+                self.assertEqual(any('exec-out' in args for args in calls), fault != 'no-ack')
 
     def test_capture_failure_and_cleanup_failure_preserve_primary_code(self):
         for observed, state, normalized in (
@@ -281,7 +324,8 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 code, _, _, _, receipt, _ = self.execute(capture_count=count)
                 self.assertEqual(code, 1)
                 self.assertEqual(receipt['failed_phase'], 'capture-completeness')
-                self.assertEqual(receipt['capture_count'], count)
+                self.assertEqual(receipt['declared_capture_count'], count)
+                self.assertEqual(receipt['capture_count'], 0)
 
     def test_readiness_polls_then_runs_only_once_when_ready(self):
         runner = MODULE.AndroidVisualRunner('/fake')

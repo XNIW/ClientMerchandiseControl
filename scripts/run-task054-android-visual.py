@@ -17,6 +17,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import tarfile
 import tempfile
 import time
 import uuid
@@ -27,6 +28,45 @@ class Failure(Exception):
         super().__init__(f'{phase}: {reason}')
         self.phase = phase
         self.code = code
+
+
+def stage_visual_frames(archive, manifest, directory):
+    """Verifica il corpus Flutter dall'APK installato prima di pubblicarlo."""
+    expected = {}
+    for index, frame in enumerate(manifest, start=1):
+        if (not isinstance(frame, dict) or set(frame) != {'screenshotName', 'byteLength', 'sha256'}
+                or not isinstance(frame['screenshotName'], str)
+                or not re.fullmatch(rf'{index:02d}-[a-zA-Z0-9-]+', frame['screenshotName'])
+                or type(frame['byteLength']) is not int or frame['byteLength'] <= 8
+                or not isinstance(frame['sha256'], str)
+                or not re.fullmatch(r'[0-9a-f]{64}', frame['sha256'])):
+            raise Failure('capture-completeness', 1, 'voce manifest Flutter non valida')
+        expected[frame['screenshotName'] + '.png'] = frame
+
+    try:
+        with tarfile.open(archive, 'r:') as frames:
+            for entry in frames:
+                if entry.name == '.' and entry.isdir():
+                    continue
+                name = entry.name.removeprefix('./')
+                frame = expected.pop(name, None)
+                if not entry.isfile() or frame is None or entry.size != frame['byteLength']:
+                    raise Failure('capture-completeness', 1, 'voce archivio Flutter inattesa')
+                with frames.extractfile(entry) as incoming, (directory / name).open('xb') as output:
+                    signature = incoming.read(8)
+                    if signature != b'\x89PNG\r\n\x1a\n':
+                        raise Failure('capture-completeness', 1, 'firma PNG Flutter non valida')
+                    digest = hashlib.sha256(signature)
+                    output.write(signature)
+                    for chunk in iter(lambda: incoming.read(64 * 1024), b''):
+                        digest.update(chunk)
+                        output.write(chunk)
+                if digest.hexdigest() != frame['sha256']:
+                    raise Failure('capture-completeness', 1, 'SHA PNG Flutter non corrispondente')
+    except (tarfile.TarError, EOFError) as error:
+        raise Failure('capture-completeness', 1, 'archivio Flutter incompleto') from error
+    if expected:
+        raise Failure('capture-completeness', 1, 'frame Flutter mancanti')
 
 
 def owned_group_has_live_members(group):
@@ -220,6 +260,8 @@ class AndroidVisualRunner:
         self.cleanup_failed = False
         self.revision = None
         self.capture_count = 0
+        self.declared_capture_count = 0
+        self.capture_manifest = None
         self.fixture_apk = None
         self.fixture_apk_sha256 = None
         self.installed_fixture = None
@@ -227,11 +269,11 @@ class AndroidVisualRunner:
         self.startup_diagnostics = None
 
     def command(self, arguments, timeout, *, input_text=None, capture=True,
-                check=True):
+                check=True, stdout_file=None):
         child = subprocess.Popen(arguments, cwd=self.repository,
             env=self.environment, start_new_session=True, text=True,
             stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE if capture else None,
+            stdout=subprocess.PIPE if capture else stdout_file,
             stderr=subprocess.STDOUT if capture else None)
         primary_failure = None
         try:
@@ -321,8 +363,11 @@ class AndroidVisualRunner:
 
     def prepare_output(self):
         visual_output = self.repository / 'build/task054/visual'
+        driver_receipt = visual_output.parent / 'android-visual-driver.json'
         if visual_output.exists() and any(visual_output.iterdir()):
             raise Failure(self.phase, 2, 'directory capture non vuota; nessuna cancellazione')
+        if driver_receipt.exists() or driver_receipt.is_symlink():
+            raise Failure(self.phase, 2, 'ricevuta driver precedente; nessuna sovrascrittura')
         self.environment['CMC_VISUAL_OUTPUT_DIR'] = str(visual_output)
 
     def prepare_device(self):
@@ -478,6 +523,39 @@ class AndroidVisualRunner:
             raise Failure(self.phase, 1, 'APK installato differente dalla fixture congelata')
         self.installed_fixture = {'uid': int(match.group(1)), 'apk_sha256': digest}
 
+    def collect_visual_frames(self, adb, visual_output, deadline):
+        self.phase = 'capture-completeness'
+        driver_receipt = visual_output.parent / 'android-visual-driver.json'
+        if not driver_receipt.is_file() or driver_receipt.is_symlink():
+            raise Failure(self.phase, 1, 'risposta terminale Flutter assente')
+        try:
+            receipt = json.loads(driver_receipt.read_text())
+        except ValueError as error:
+            raise Failure(self.phase, 1, 'ricevuta driver Flutter non valida') from error
+        manifest = receipt.get('screenshots') if isinstance(receipt, dict) else None
+        if not isinstance(manifest, list):
+            raise Failure(self.phase, 1, 'manifest Flutter assente')
+        self.declared_capture_count = len(manifest)
+        if self.declared_capture_count != 137:
+            raise Failure(self.phase, 1, 'attesi 137 frame nella risposta Flutter')
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Failure(self.phase, 124, 'budget visuale esaurito prima del trasferimento')
+        with tempfile.TemporaryDirectory(prefix='.flutter-frames-', dir=visual_output.parent) as spool:
+            archive = Path(spool) / 'frames.tar'
+            staged = Path(spool) / 'visual'
+            staged.mkdir()
+            with archive.open('xb') as output:
+                self.command([str(adb), '-s', self.serial, 'exec-out', 'run-as',
+                    'com.xniw.clientmerchandisecontrol', 'tar', '-cf', '-',
+                    '-C', 'cache/task054-flutter-frames', '.'], min(25, remaining),
+                    capture=False, stdout_file=output)
+            stage_visual_frames(archive, manifest, staged)
+            staged.rename(visual_output)
+        self.capture_count = len(manifest)
+        self.capture_manifest = receipt
+
     def execute(self):
         self.preflight_visual_host()
         self.build_fixture_binary()
@@ -485,11 +563,11 @@ class AndroidVisualRunner:
         visual_output = Path(self.environment['CMC_VISUAL_OUTPUT_DIR'])
         self.phase = 'native-fixture-capture'
         self.environment.update(CMC_OS_FRAME_PLATFORM='android',
-            CMC_OS_FRAME_DEVICE=self.serial, CMC_OS_FRAME_ADB=str(adb))
+            CMC_OS_FRAME_DEVICE=self.serial, CMC_OS_FRAME_ADB=str(adb),
+            CMC_ANDROID_VISUAL_SPOOL='true')
         # Il runner visuale esistente possiede già il timeout drive900 e i suoi figli.
         observe = self.environment.get('CMC_TASK054_ANDROID_STARTUP_OBSERVER') == 'true'
-        deadline = (time.monotonic() +
-            int(self.environment['CMC_TASK054_VISUAL_TIMEOUT_SECONDS'])) if observe else None
+        deadline = time.monotonic() + int(self.environment['CMC_TASK054_VISUAL_TIMEOUT_SECONDS'])
         try:
             self.command(['bash', 'scripts/test-task054-visual.sh', '--device', self.serial],
                 None, capture=False)
@@ -509,10 +587,7 @@ class AndroidVisualRunner:
                     self.startup_diagnostics = {'status': 'FAIL',
                         'error_type': type(error).__name__}
         self.attest_fixture_installed(adb)
-        self.phase = 'capture-completeness'
-        self.capture_count = len(list(visual_output.glob('*.png')))
-        if self.capture_count != 137:
-            raise Failure(self.phase, 1, f'capture attese137, ottenute{self.capture_count}')
+        self.collect_visual_frames(adb, visual_output, deadline)
 
     def cleanup(self):
         # Mai adb kill-server, emu kill, shutdown-all o selezione di device altrui.
@@ -593,8 +668,11 @@ class AndroidVisualRunner:
         code = code or (1 if self.cleanup_failed else 0)
         receipt = self.repository / 'build/task054/android-visual-receipt.json'
         receipt.parent.mkdir(parents=True, exist_ok=True)
-        receipt.write_text(json.dumps({'evidence_level': 'native_android_fixture',
+        temporary = receipt.with_suffix('.json.tmp')
+        temporary.write_text(json.dumps({'evidence_level': 'native_android_fixture',
             'revision': self.revision, 'capture_count': self.capture_count,
+            'declared_capture_count': self.declared_capture_count,
+            'capture_manifest': self.capture_manifest,
             'build_before_emulator': self.build_before_emulator,
             'fixture_apk_sha256': self.fixture_apk_sha256,
             'installed_fixture': self.installed_fixture,
@@ -603,6 +681,7 @@ class AndroidVisualRunner:
             'failed_phase': failed_phase, 'emulator_before_cleanup': emulator_before_cleanup,
             'cleanup': 'FAIL' if self.cleanup_failed else 'PASS'},
             indent=2) + '\n')
+        temporary.replace(receipt)
         return code
 
 

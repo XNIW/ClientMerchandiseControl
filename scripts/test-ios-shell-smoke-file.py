@@ -241,6 +241,87 @@ class OwnerCustodyTest(unittest.TestCase):
                 self.assertTrue(owner.process_cleanup_failed)
                 stop.assert_called_once_with(child)
 
+    def descriptor_fixture(self, directory):
+        root = Path(directory) / 'Devices'
+        owner = owner_module.SimulatorOwner(self.runtime, self.device_type, directory)
+        owner.devices_root = root
+        owner.receipt.update(creationStarted=True, bootstatusCompleted=True)
+        owner.remember_device(self.device)
+        descriptor = root / self.device / 'device.plist'
+        descriptor.parent.mkdir(parents=True)
+        descriptor.write_bytes(plistlib.dumps(dict(UDID=self.device, name=owner.name,
+            runtime=self.runtime, deviceType=self.device_type, state='Booted')))
+        return owner, descriptor
+
+    def test_postboot_readiness_uses_only_exact_descriptor_and_app_registry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner, _ = self.descriptor_fixture(directory)
+            registry = json.dumps({'com.apple.mobilesafari': {
+                'ApplicationType': 'System', 'CFBundleIdentifier': 'com.apple.mobilesafari'}})
+            def command(argv, timeout, *, capture=False, input_text=None):
+                if argv[:3] == ['xcrun', 'simctl', 'list']:
+                    raise owner_module.CommandFailure('global inventory timeout', 124)
+                return registry
+
+            owner.command = Mock(side_effect=command)
+            owner.require_owner()
+            proof = owner.receipt['appServices']
+            self.assertEqual(proof['kind'], 'owned-descriptor-app-services.v2')
+            self.assertEqual(proof['registeredSystemApps'], 1)
+            self.assertEqual(owner.command.call_args_list[0].args[0],
+                             ['xcrun', 'simctl', 'listapps', self.device])
+            self.assertEqual(len(owner.command.call_args_list), 2)
+            self.assertTrue(all(call.args[1] <= 30 for call in owner.command.call_args_list))
+            owner.command.side_effect = owner_module.CommandFailure('listapps timeout', 124)
+            with self.assertRaisesRegex(owner_module.CommandFailure, 'listapps timeout'):
+                owner.require_owner()
+            self.assertNotIn('appServices', json.loads(owner.path.read_text()))
+
+    def test_registry_success_cannot_replace_the_final_owned_descriptor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner, descriptor = self.descriptor_fixture(directory)
+
+            def command(argv, timeout, *, capture=False, input_text=None):
+                if argv[0] == 'plutil':
+                    changed = plistlib.loads(descriptor.read_bytes())
+                    changed['name'] = 'foreign'
+                    descriptor.write_bytes(plistlib.dumps(changed))
+                return json.dumps({'com.apple.mobilesafari': {
+                    'ApplicationType': 'System', 'CFBundleIdentifier': 'com.apple.mobilesafari'}})
+
+            owner.command = command
+            with self.assertRaisesRegex(smoke.SmokeFailure, 'descriptor non coincide'):
+                owner.require_owner()
+            self.assertNotIn('appServices', json.loads(owner.path.read_text()))
+
+    def test_postboot_cleanup_still_requires_global_owner_and_absence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner, _ = self.descriptor_fixture(directory)
+            calls = []
+
+            def command(argv, timeout, *, capture=False):
+                calls.append(argv)
+                if argv == ['xcrun', 'simctl', 'list', 'devices', '--json']:
+                    return json.dumps({'devices': {self.runtime: [] if len(calls) > 1 else [
+                        dict(name=owner.name, udid=self.device, state='Booted',
+                             deviceTypeIdentifier=self.device_type)]}})
+                self.assertIn(self.device, argv)
+
+            owner.command = command
+            owner.process_cleanup_failed = True
+            self.assertFalse(owner.cleanup())
+            self.assertEqual(owner.receipt['cleanup'], 'FAIL')
+            self.assertTrue(owner.receipt['deviceReleased'])
+            self.assertEqual([argv[2] for argv in calls], ['list', 'shutdown', 'delete', 'list'])
+
+    def test_no_device_cannot_promote_a_failed_process_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            owner = owner_module.SimulatorOwner(self.runtime, self.device_type, directory)
+            owner.process_cleanup_failed = True
+            self.assertFalse(owner.cleanup())
+            self.assertFalse(owner.receipt['creationStarted'])
+            self.assertEqual(owner.receipt['cleanup'], 'FAIL')
+
 
 if __name__ == '__main__':
     unittest.main()

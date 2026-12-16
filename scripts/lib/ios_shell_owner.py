@@ -11,6 +11,7 @@ import sys
 import time
 import uuid
 
+import ios_shell_app_services as services
 from ios_shell_smoke import SmokeFailure, run_native_smoke
 
 
@@ -75,13 +76,16 @@ class CommandFailure(SmokeFailure):
 class SimulatorOwner:
     def __init__(self, runtime, device_type, directory):
         self.runtime, self.device_type = runtime, device_type
-        self.name = 'CMC-Task054-' + uuid.uuid4().hex
+        self.nonce = uuid.uuid4().hex
+        self.name = services.PREFIX + self.nonce
+        self.devices_root = None  # Test-only injection. The CLI uses the actual device directory.
         self.device = None
         self.creating = False
         self.pending_signal = None
         self.process_cleanup_failed = False
         self.receipt = dict(schemaVersion=1, name=self.name, runtime=runtime,
-                            deviceType=device_type, creationStarted=False, cleanup='NOT_RUN')
+                            nonce=self.nonce, deviceType=device_type, creationStarted=False, cleanup='NOT_RUN',
+                            ownerContext={key: os.environ.get(key) for key in services.OWNER_CONTEXT})
         self.path = Path(directory) / self.name / 'runner.json'
 
     def persist(self):
@@ -159,9 +163,32 @@ class SimulatorOwner:
         return row
 
     def require_owner(self, timeout=30):
-        entry = self.owned_entry(timeout)
-        if not entry or entry.get('state') != 'Booted' or entry.get('isAvailable') is not True:
-            raise SmokeFailure('simulatore proprio non Booted e disponibile')
+        self.receipt.pop('appServices', None)
+        self.receipt.pop('descriptorReadback', None)
+        self.persist()
+        if self.process_cleanup_failed:
+            raise SmokeFailure('custodia processi precedente non verificata')
+        deadline = time.monotonic() + min(timeout, services.READINESS_BUDGET)
+
+        def remaining():
+            budget = deadline - time.monotonic()
+            if budget <= 0:
+                raise SmokeFailure('budget servizi app del device esaurito', 124)
+            return budget
+
+        before = self.read_descriptor()
+        registry_digest, system_apps = services.observe_app_services(self.command, self.device, remaining)
+        after = self.read_descriptor()
+        remaining()
+        self.receipt['appServices'] = services.app_services_attestation(
+            before, after, registry_digest, system_apps)
+        self.receipt['descriptorReadback'] = {'before': before, 'after': after}
+        self.persist()
+
+    def read_descriptor(self):
+        observation = services.owned_descriptor_observation(self.receipt, self.devices_root)
+        services.validate_descriptor_readback(observation, self.receipt)
+        return observation
 
     def select_runtime(self):
         catalog = json.loads(self.command(['xcrun', 'simctl', 'list', 'runtimes', '--json'],
@@ -212,8 +239,8 @@ class SimulatorOwner:
     def cleanup(self):
         try:
             if not self.receipt['creationStarted']:
-                self.receipt['cleanup'] = 'PASS'
-                return True
+                self.receipt['cleanup'] = 'FAIL' if self.process_cleanup_failed else 'PASS'
+                return not self.process_cleanup_failed
             entry = self.owned_entry()
             if self.device is None:
                 if entry is None:

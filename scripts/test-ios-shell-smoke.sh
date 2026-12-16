@@ -1,8 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Runner macOS26/Xcode26, target prodotto14.0 invariato. Simulatore creato dalla run.
-cmc_runtime="$(xcrun simctl list runtimes --json | python3 -c 'import json,sys; r=[r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-26-")]; assert r, "Missing supported iOS26 runtime"; print(sorted(r,key=lambda r: tuple(map(int,r["version"].split("."))))[-1]["identifier"])')"
-cmc_device="$(xcrun simctl create CMC-Task054 com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$cmc_runtime")"
+cmc_runtime="$(xcrun simctl list runtimes --json | python3 -c '
+import json
+import os
+import sys
+
+available = [r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable")
+             and r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-26-")]
+requested = os.environ.get("CMC_TASK054_IOS_RUNTIME")
+device_type = os.environ.get("CMC_TASK054_IOS_DEVICE_TYPE")
+if bool(requested) != bool(device_type):
+    raise SystemExit("BLOCKED: set both the iOS runtime and device type for an explicit profile")
+if requested:
+    available = [r for r in available if r["identifier"] == requested]
+    if len(available) != 1:
+        raise SystemExit(f"BLOCKED: expected one available runtime {requested}")
+if not available:
+    raise SystemExit("BLOCKED: no supported iOS 26 runtime")
+print(sorted(available, key=lambda r: tuple(map(int, r["version"].split("."))))[-1]["identifier"])
+')"
+cmc_device_type="${CMC_TASK054_IOS_DEVICE_TYPE:-com.apple.CoreSimulator.SimDeviceType.iPhone-17}"
+cmc_device="$(xcrun simctl create CMC-Task054 "$cmc_device_type" "$cmc_runtime")"
 # Un processo Flutter bloccato deve fallire prima del timeout del job, lasciando
 # visibile l'ultimo comando install/launch/discovery. Si termina solo il suo gruppo.
 python3 - "$cmc_device" <<'PY'

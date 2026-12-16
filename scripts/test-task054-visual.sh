@@ -52,12 +52,20 @@ try:
             ['xcrun', 'simctl', 'list', 'runtimes', '--json'], timeout=30))['runtimes']
         available = [r for r in runtimes if r.get('isAvailable') and
                      r['identifier'].startswith('com.apple.CoreSimulator.SimRuntime.iOS-26-')]
+        requested = os.environ.get('CMC_TASK054_IOS_RUNTIME')
+        device_type = os.environ.get('CMC_TASK054_IOS_DEVICE_TYPE')
+        if bool(requested) != bool(device_type):
+            raise SystemExit('BLOCKED: set both the iOS runtime and device type for an explicit profile')
+        if requested:
+            available = [r for r in available if r['identifier'] == requested]
+            if len(available) != 1:
+                raise SystemExit(f'BLOCKED: expected one available runtime {requested}')
         if not available:
             raise SystemExit('BLOCKED: manca runtime iOS26 compatibile')
         runtime = sorted(available, key=lambda r: tuple(map(int, r['version'].split('.'))))[-1]
+        device_type = device_type or 'com.apple.CoreSimulator.SimDeviceType.iPhone-17'
         device = subprocess.check_output(['xcrun', 'simctl', 'create', 'CMC-Task054-Visual',
-            'com.apple.CoreSimulator.SimDeviceType.iPhone-17', runtime['identifier']],
-            text=True, timeout=30).strip()
+            device_type, runtime['identifier']], text=True, timeout=30).strip()
         run(['xcrun', 'simctl', 'boot', device], 60)
         run(['open', '-a', simulator, '--args', '-CurrentDeviceUDID', device], 60)
         run(['xcrun', 'simctl', 'bootstatus', device, '-b'], 300)

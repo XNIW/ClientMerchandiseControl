@@ -156,6 +156,8 @@ jobs:
     runs-on: macos-26
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      CMC_TASK054_IOS_RUNTIME: com.apple.CoreSimulator.SimRuntime.iOS-26-2
+      CMC_TASK054_IOS_DEVICE_TYPE: com.apple.CoreSimulator.SimDeviceType.iPhone-16e
     timeout-minutes: 30
     steps:
       - name: Checkout

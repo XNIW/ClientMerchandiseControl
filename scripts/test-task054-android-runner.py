@@ -84,6 +84,7 @@ class AndroidVisualRunnerTest(unittest.TestCase):
             image = b'\x89PNG\r\n\x1a\n\xff\x80\x00transport fixture'
             monotonic = time.monotonic
             offset = 0
+            transfer_outputs = []
             stage_frames = MODULE.stage_visual_frames
             manifest = [{'screenshotName': f'{index:02d}-' + ('focus' if 2 <= index <= 5 else 'fake'),
                          'byteLength': len(image),
@@ -96,6 +97,7 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 return True
 
             def process(arguments, **kwargs):
+                nonlocal offset
                 calls.append(arguments)
                 environments.append(kwargs['env'].copy())
                 self.assertTrue(kwargs['start_new_session'])
@@ -124,7 +126,8 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                     output = 'device'
                 elif arguments[-3:] == ['emu', 'avd', 'name']:
                     transfer_mismatch = (phase == 'capture-device-identity'
-                                         and archive_fault == 'foreign-avd')
+                                         and archive_fault == 'foreign-avd') or (
+                        bool(transfer_outputs) and archive_fault == 'retry-foreign-avd')
                     output = ('foreign-avd' if foreign or transfer_mismatch else runner.avd_name) + '\nOK'
                     if phase == 'capture-device-identity' and archive_fault == 'emulator-exited':
                         emulator.poll.return_value = 0
@@ -139,7 +142,9 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 elif arguments[3:4] == ['install']:
                     installed.append(True)
                 elif arguments[-2:] == ['pidof', MODULE.VISUAL_PACKAGE]:
-                    output = '6754' if phase == 'visual-terminal' and archive_fault == 'pid-changed' else '2640'
+                    wrong_pid = (phase == 'visual-terminal' and archive_fault == 'pid-changed'
+                                 or bool(transfer_outputs) and archive_fault == 'retry-wrong-pid')
+                    output = '6754' if wrong_pid else '2640'
                 elif 'logcat' in arguments and phase == 'visual-vm-discovery':
                     output = ('The Dart VM service is listening on '
                         'http://127.0.0.1:23321/fixture-auth=/')
@@ -183,6 +188,10 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                             'cleanup_status': 'PASS', 'frame_sha256': item['sha256']}))
                 elif 'run-as' in arguments and 'tar' in arguments and not child.returncode:
                     self.assertEqual(arguments[1:3], ['-s', runner.serial])
+                    self.assertNotIn(kwargs['stdout'].name, transfer_outputs)
+                    transfer_outputs.append(kwargs['stdout'].name)
+                    first = len(transfer_outputs) == 1
+                    retry = bool(archive_fault and archive_fault.startswith('retry-'))
                     with tarfile.open(fileobj=kwargs['stdout'], mode='w') as archive:
                         frames = [f"./{item['screenshotName']}.png" for item in manifest]
                         if archive_fault == 'missing':
@@ -192,12 +201,16 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                         if archive_fault == 'duplicate':
                             frames.append(frames[0])
                         for index, name in enumerate(frames):
-                            data = (image[:-1] + b'!' if index == 0 and archive_fault == 'digest'
-                                    else image)
+                            bad_digest = archive_fault == 'digest' or (
+                                not first and archive_fault == 'retry-bad-digest')
+                            data = image[:-1] + b'!' if index == 0 and bad_digest else image
                             entry = tarfile.TarInfo(name)
                             entry.size = len(data)
                             archive.addfile(entry, io.BytesIO(data))
-                    if archive_fault in ('truncated-tar', 'tar-timeout'):
+                    if archive_fault == 'adb-disconnect':
+                        kwargs['stdout'].truncate(0)
+                    if archive_fault in ('truncated-tar', 'tar-timeout') or (
+                            retry and (first or archive_fault == 'retry-second-disconnect')):
                         kwargs['stdout'].truncate(520)
                     kwargs['stdout'].flush()
                     # The former exec-out client loses the remote exit status even
@@ -206,22 +219,36 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                         self.assertEqual(kwargs['stderr'], subprocess.DEVNULL)
                         child.returncode = {'remote-tar-exit': 7, 'adb-disconnect': 255,
                             'adb-signalled': -signal.SIGTERM}.get(archive_fault, 0)
+                        if retry and (first or archive_fault == 'retry-second-disconnect'):
+                            child.returncode = 255
 
                     def complete_transfer(*, input, timeout):
+                        nonlocal offset
                         self.assertIsNone(input)
                         self.assertGreater(timeout, 0)
                         self.assertLessEqual(timeout, 25)
+                        if first and retry:
+                            offset += {'retry-exhausted': 25, 'retry-exhausted-during-identity': 23
+                                }.get(archive_fault, 19)
+                        if not first:
+                            self.assertLessEqual(timeout, 6)
                         if archive_fault == 'tar-timeout':
                             raise subprocess.TimeoutExpired(arguments, timeout)
                         return None, None
 
                     child.communicate.side_effect = complete_transfer
                 elif arguments[-6:] == ['cmd', 'package', 'list', 'packages', '-U', 'com.xniw.clientmerchandisecontrol']:
-                    output = 'package:com.xniw.clientmerchandisecontrol uid:10123'
+                    uid = (10456 if transfer_outputs and archive_fault == 'retry-wrong-uid'
+                        else 10123)
+                    output = f'package:com.xniw.clientmerchandisecontrol uid:{uid}'
+                    if transfer_outputs and archive_fault == 'retry-exhausted-during-identity':
+                        offset += 3
                 elif arguments[-3:] == ['pm', 'path', 'com.xniw.clientmerchandisecontrol']:
                     output = 'package:/data/app/owned/base.apk' if installed else ''
                 elif 'sha256sum' in arguments:
-                    output = hashlib.sha256(b'fixture apk sintetico').hexdigest() + '  /data/app/owned/base.apk'
+                    data = (b'altro apk' if transfer_outputs and archive_fault == 'retry-wrong-apk'
+                        else b'fixture apk sintetico')
+                    output = hashlib.sha256(data).hexdigest() + '  /data/app/owned/base.apk'
                 child.communicate.return_value = (output, None)
                 return child
 
@@ -332,9 +359,64 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 self.assertEqual(receipt['capture_count'], 0)
                 self.assertEqual(receipt['cleanup'], 'PASS')
                 self.assertEqual(receipt['capture_archive']['exit_code'], raw)
-                self.assertGreater(receipt['capture_archive']['byte_count'], 137 * 512)
+                if fault == 'adb-disconnect':
+                    self.assertEqual(receipt['capture_archive']['byte_count'], 0)
+                else:
+                    self.assertGreater(receipt['capture_archive']['byte_count'], 137 * 512)
                 self.assertFalse(receipt['capture_archive']['verified'])
                 self.assertEqual(sum('tar' in args and 'run-as' in args for args in calls), 1)
+
+    def test_partial_disconnect_recovers_once_with_same_identity_and_fresh_tar(self):
+        code, calls, _, _, receipt, _ = self.execute(archive_fault='retry-success')
+        self.assertEqual(code, 0)
+        transfers = [index for index, args in enumerate(calls) if 'tar' in args and 'run-as' in args]
+        self.assertEqual(len(transfers), 2)
+        custody = calls[transfers[0] + 1:transfers[1]]
+        self.assertEqual([args[3:7] for args in custody], [
+            ['emu', 'avd', 'name'], ['shell', 'cmd', 'package', 'list'],
+            ['shell', 'pm', 'path', MODULE.VISUAL_PACKAGE],
+            ['shell', 'sha256sum', '/data/app/owned/base.apk'],
+            ['shell', 'pidof', MODULE.VISUAL_PACKAGE]])
+        first, second = receipt['capture_archive_attempts']
+        self.assertEqual(first, {'protocol': 'shell_v2', 'byte_count': 520,
+            'exit_code': 255, 'verified': False})
+        self.assertEqual(second, receipt['capture_archive'])
+        self.assertEqual(second['exit_code'], 0)
+        self.assertTrue(second['verified'])
+        self.assertEqual(receipt['capture_count'], 137)
+        self.assertEqual(receipt['os_capture_count'], 4)
+        self.assertEqual(receipt['cleanup'], 'PASS')
+
+    def test_recovery_stops_at_second_disconnect_or_validation_failure(self):
+        for fault, phase, expected in (('retry-second-disconnect', 'capture-transport', 255),
+                ('retry-bad-digest', 'capture-completeness', 1)):
+            with self.subTest(fault=fault):
+                code, calls, _, _, receipt, _ = self.execute(archive_fault=fault)
+                self.assertEqual(code, expected)
+                self.assertEqual(receipt['failed_phase'], phase)
+                self.assertEqual(receipt['capture_count'], 0)
+                self.assertEqual(receipt['cleanup'], 'PASS')
+                self.assertEqual(sum('tar' in args and 'run-as' in args for args in calls), 2)
+                first, second = receipt['capture_archive_attempts']
+                self.assertEqual((first['exit_code'], first['byte_count']), (255, 520))
+                self.assertFalse(first['verified'])
+                self.assertFalse(second['verified'])
+
+    def test_partial_disconnect_does_not_retry_with_lost_custody_or_exhausted_budget(self):
+        for fault, code in (('retry-foreign-avd', 2), ('retry-wrong-uid', 2),
+                ('retry-wrong-apk', 1), ('retry-wrong-pid', 2), ('retry-exhausted', 255),
+                ('retry-exhausted-during-identity', 124)):
+            with self.subTest(fault=fault):
+                returned, calls, _, _, receipt, _ = self.execute(archive_fault=fault)
+                self.assertEqual(returned, code)
+                self.assertEqual(receipt['capture_count'], 0)
+                self.assertEqual(receipt['installed_fixture']['uid'], 10123)
+                self.assertEqual(receipt['installed_fixture']['apk_sha256'],
+                    receipt['fixture_apk_sha256'])
+                self.assertEqual(receipt['cleanup'], 'PASS')
+                self.assertEqual(sum('tar' in args and 'run-as' in args for args in calls), 1)
+                self.assertEqual(receipt['capture_archive_attempts'], [{'protocol': 'shell_v2',
+                    'byte_count': 520, 'exit_code': 255, 'verified': False}])
 
     def test_partial_bytes_distinguish_parser_failure_from_transfer_timeout(self):
         for fault, phase, raw, expected in (('truncated-tar', 'capture-completeness', 0, 1),

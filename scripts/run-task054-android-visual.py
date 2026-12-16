@@ -268,6 +268,7 @@ class AndroidVisualRunner:
         self.declared_capture_count = 0
         self.capture_manifest = None
         self.capture_archive = None
+        self.capture_archive_attempts = []
         self.fixture_apk = None
         self.fixture_apk_sha256 = None
         self.installed_fixture = None
@@ -521,22 +522,25 @@ class AndroidVisualRunner:
                 digest.update(chunk)
         return digest.hexdigest()
 
-    def attest_fixture_installed(self, adb):
+    def attest_fixture_installed(self, adb, *, deadline=None):
         self.phase = 'fixture-apk-identity'
         if self.fixture_digest() != self.fixture_apk_sha256:
             raise Failure(self.phase, 1, 'APK fixture modificato durante capture')
         package = VISUAL_PACKAGE
-        target = [str(adb), '-s', self.serial]
-        _, packages = self.command(target +
-            ['shell', 'cmd', 'package', 'list', 'packages', '-U', package], 15)
+        target = [str(adb), '-s', self.serial, 'shell']
+
+        def read(*arguments):
+            timeout = 15 if deadline is None else min(15, self.transfer_time_remaining(deadline))
+            return self.command(target + list(arguments), timeout)[1]
+
+        packages = read('cmd', 'package', 'list', 'packages', '-U', package)
         match = re.fullmatch(r'package:' + re.escape(package) + r' uid:([0-9]+)', packages)
         if match is None:
             raise Failure(self.phase, 1, 'UID fixture installata non verificabile')
-        _, installed = self.command(target + ['shell', 'pm', 'path', package], 15)
+        installed = read('pm', 'path', package)
         if not re.fullmatch(r'package:/data/app/[A-Za-z0-9_./=+~-]+/base\.apk', installed):
             raise Failure(self.phase, 1, 'APK fixture installato non univoco')
-        _, checksum = self.command(target +
-            ['shell', 'sha256sum', installed.removeprefix('package:')], 15)
+        checksum = read('sha256sum', installed.removeprefix('package:'))
         digest = checksum.split()[0] if checksum else ''
         if digest != self.fixture_apk_sha256:
             raise Failure(self.phase, 1, 'APK installato differente dalla fixture congelata')
@@ -686,6 +690,51 @@ class AndroidVisualRunner:
                 raise Failure(self.phase, 1, 'cattura OS non corrispondente alla ricevuta')
         self.os_capture_count = len(names)
 
+    def transfer_time_remaining(self, deadline):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise Failure(self.phase, 124, 'budget trasferimento archivio esaurito')
+        return remaining
+
+    def attest_archive_retry_identity(self, adb, deadline):
+        self.phase = 'capture-retry-identity'
+        if self.installed_fixture is None or self.visual_vm_pid is None or self.visual_vm_pid <= 0:
+            raise Failure(self.phase, 2, 'identità originale della fixture assente')
+        self.verify_owned_device(adb, min(10, self.transfer_time_remaining(deadline)))
+        original_fixture = self.installed_fixture
+        try:
+            self.attest_fixture_installed(adb, deadline=deadline)
+            current_fixture = self.installed_fixture
+        finally:
+            self.installed_fixture = original_fixture
+        self.phase = 'capture-retry-identity'
+        if current_fixture != original_fixture:
+            raise Failure(self.phase, 2, 'identità APK o UID cambiata dopo il trasferimento')
+        _, current_pid = self.command([str(adb), '-s', self.serial, 'shell', 'pidof', VISUAL_PACKAGE],
+            min(5, self.transfer_time_remaining(deadline)))
+        if current_pid != str(self.visual_vm_pid) or self.emulator.poll() is not None:
+            raise Failure(self.phase, 2, 'processo visuale cambiato dopo il trasferimento')
+
+    def transfer_visual_archive(self, adb, archive, deadline):
+        self.phase = 'capture-transport'
+        with archive.open('xb') as output:
+            remaining = self.transfer_time_remaining(deadline)
+            attempt = {'protocol': 'shell_v2', 'byte_count': 0,
+                'exit_code': None, 'verified': False}
+            self.capture_archive = attempt
+            self.capture_archive_attempts.append(attempt)
+            try:
+                # Raw shell -T requires shell_v2 and preserves the remote exit
+                # status while keeping stderr outside the binary stdout stream.
+                code, _ = self.command([str(adb), '-s', self.serial, 'shell', '-T', '-n',
+                    'run-as', VISUAL_PACKAGE, 'tar', '-cf', '-',
+                    '-C', 'cache/task054-flutter-frames', '.'], remaining,
+                    capture=False, check=False, stdout_file=output, stderr_file=subprocess.DEVNULL)
+                attempt['exit_code'] = code
+                return code
+            finally:
+                attempt['byte_count'] = os.fstat(output.fileno()).st_size
+
     def collect_visual_frames(self, adb, visual_output, deadline):
         self.phase = 'capture-completeness'
         driver_receipt = visual_output.parent / 'android-visual-driver.json'
@@ -709,28 +758,19 @@ class AndroidVisualRunner:
             raise Failure(self.phase, 124, 'budget visuale esaurito prima del trasferimento')
         self.phase = 'capture-device-identity'
         self.verify_owned_device(adb, min(10, remaining))
-        self.phase = 'capture-transport'
         with tempfile.TemporaryDirectory(prefix='.flutter-frames-', dir=visual_output.parent) as spool:
             archive = Path(spool) / 'frames.tar'
             staged = Path(spool) / 'visual'
             staged.mkdir()
-            with archive.open('xb') as output:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise Failure(self.phase, 124, 'budget visuale esaurito alla verifica del device')
-                self.capture_archive = {'protocol': 'shell_v2', 'byte_count': 0,
-                    'exit_code': None, 'verified': False}
-                try:
-                    # Raw shell -T requires shell_v2 and preserves the remote exit
-                    # status while keeping stderr outside the binary stdout stream.
-                    code, _ = self.command([str(adb), '-s', self.serial, 'shell', '-T', '-n',
-                        'run-as', VISUAL_PACKAGE, 'tar', '-cf', '-',
-                        '-C', 'cache/task054-flutter-frames', '.'], min(25, remaining),
-                        capture=False, check=False, stdout_file=output,
-                        stderr_file=subprocess.DEVNULL)
-                    self.capture_archive['exit_code'] = code
-                finally:
-                    self.capture_archive['byte_count'] = os.fstat(output.fileno()).st_size
+            transfer_deadline = min(deadline, time.monotonic() + 25)
+            code = self.transfer_visual_archive(adb, archive, transfer_deadline)
+            if (code == 255 and self.capture_archive['byte_count'] > 0
+                    and time.monotonic() < transfer_deadline):
+                # The shell client uses 255 for a missing exit packet as well.
+                # Recover only a partially delivered stream from the same app.
+                self.attest_archive_retry_identity(adb, transfer_deadline)
+                archive = Path(spool) / 'frames-recovered.tar'
+                code = self.transfer_visual_archive(adb, archive, transfer_deadline)
             if code:
                 exit_code = code if code > 0 else 128 - code
                 raise Failure(self.phase, exit_code, 'esportazione archivio Flutter fallita')
@@ -890,6 +930,7 @@ class AndroidVisualRunner:
             'declared_capture_count': self.declared_capture_count,
             'capture_manifest': self.capture_manifest,
             'capture_archive': self.capture_archive,
+            'capture_archive_attempts': self.capture_archive_attempts,
             'build_before_emulator': self.build_before_emulator,
             'fixture_apk_sha256': self.fixture_apk_sha256,
             'installed_fixture': self.installed_fixture,

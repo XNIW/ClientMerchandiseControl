@@ -465,7 +465,10 @@ class IosOwnedRunner:
                 record.get('ownerContext') != {key: os.environ.get(key) for key in OWNER_CONTEXT} or
                 (device is not None and (not isinstance(device, str) or not UUID.fullmatch(device)))):
             raise Failure(2, 'identità durevole insufficiente per recupero UUID')
-        rows = [(entry, entry_runtime) for entry_runtime, entries in self.device_inventory().items()
+        inventory = self.device_inventory()
+        if runtime not in inventory:
+            raise Failure(2, 'inventario privo del runtime proprio: cleanup non verificabile')
+        rows = [(entry, entry_runtime) for entry_runtime, entries in inventory.items()
                 for entry in entries]
         if any(not isinstance(entry.get('name'), str) or not entry['name'].strip() or
                not isinstance(entry.get('udid'), str) or not UUID.fullmatch(entry['udid'])

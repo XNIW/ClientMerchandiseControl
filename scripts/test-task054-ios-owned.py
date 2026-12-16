@@ -93,11 +93,12 @@ class Fixture:
 
 
 class LostCreateOutputFixture(Fixture):
-    def __init__(self, directory, change_inventory=None, signal_at_create=None):
+    def __init__(self, directory, change_inventory=None, signal_at_create=None, keep_after_delete=False):
         super().__init__(directory, signal_at_create=signal_at_create)
         self.change_inventory = change_inventory
         self.inventory_reads = 0
         self.cleanup_records = []
+        self.keep_after_delete = keep_after_delete
 
     def command(self, runner, arguments, timeout, capture=False):
         if arguments[:3] == ['xcrun', 'simctl', 'create']:
@@ -109,6 +110,8 @@ class LostCreateOutputFixture(Fixture):
         if arguments[:3] in (['xcrun', 'simctl', 'shutdown'], ['xcrun', 'simctl', 'delete']):
             self.cleanup_records.append(json.loads(self.path.read_text()))
         payload = super().command(runner, arguments, timeout, capture)
+        if arguments[:3] == ['xcrun', 'simctl', 'delete'] and self.keep_after_delete:
+            self.exists = True
         if arguments[:4] != ['xcrun', 'simctl', 'list', 'devices']:
             return payload
         self.inventory_reads += 1
@@ -234,7 +237,8 @@ class IosOwnedTest(unittest.TestCase):
             self.assertFalse(any('boot' in argv for argv, _ in fixture.calls))
 
     def test_recovery_rejects_duplicate_wrong_runtime_type_or_uuid(self):
-        for scenario in ('duplicate-name', 'duplicate-uuid', 'runtime', 'type', 'malformed-uuid'):
+        for scenario in ('duplicate-name', 'duplicate-uuid', 'cross-runtime-name', 'cross-runtime-uuid',
+                         'runtime', 'type', 'malformed-uuid'):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
                 def change(_, rows, record):
                     entry = next(row for row in rows[RUNTIME] if row['udid'] == DEVICE)
@@ -242,6 +246,11 @@ class IosOwnedTest(unittest.TestCase):
                         rows[RUNTIME][0]['name'] = record['name']
                     elif scenario == 'duplicate-uuid':
                         rows[RUNTIME][0]['udid'] = DEVICE.lower()
+                    elif scenario == 'cross-runtime-name':
+                        rows['com.apple.CoreSimulator.SimRuntime.iOS-26-2'] = [
+                            dict(entry, udid='aa371a83-ba54-439a-ac63-2491930baa05')]
+                    elif scenario == 'cross-runtime-uuid':
+                        rows['com.apple.CoreSimulator.SimRuntime.iOS-26-2'] = [dict(entry, name='Unrelated')]
                     elif scenario == 'runtime':
                         rows[RUNTIME].remove(entry)
                         rows['com.apple.CoreSimulator.SimRuntime.iOS-26-2'] = [entry]
@@ -407,19 +416,38 @@ class IosOwnedTest(unittest.TestCase):
                         entry.update(name='unreadable-original-name', udid='aa371a83-ba54-439a-ac63-2491930baa05')
                         entry[field] = corrupt
 
-                fixture = LostCreateOutputFixture(directory, change)
-                command = fixture.command
-
-                def delete_without_removal(runner, arguments, timeout, capture=False):
-                    output = command(runner, arguments, timeout, capture)
-                    if arguments[:3] == ['xcrun', 'simctl', 'delete']:
-                        fixture.exists = True
-                    return output
-
-                with patch.object(fixture, 'command', delete_without_removal):
-                    self.assertEqual(fixture.execute('prepare', headless=True), 124)
+                fixture = LostCreateOutputFixture(directory, change, keep_after_delete=True)
+                self.assertEqual(fixture.execute('prepare', headless=True), 124)
                 self.assertEqual(json.loads(fixture.path.read_text())['cleanup'], 'FAIL')
                 self.assertEqual(len(fixture.cleanup_records), 1)
+
+    def test_inventory_must_include_exact_expected_runtime_to_prove_absence(self):
+        for unrelated_runtime_present in (False, True):
+            with self.subTest(unrelated_runtime_present=unrelated_runtime_present), \
+                    tempfile.TemporaryDirectory() as directory:
+                def change(read, rows, _):
+                    if read == 3:
+                        foreign = rows.pop(RUNTIME)[:1]
+                        if unrelated_runtime_present:
+                            rows['com.apple.CoreSimulator.SimRuntime.iOS-26-2'] = foreign
+
+                fixture = LostCreateOutputFixture(directory, change, keep_after_delete=True)
+                self.assertEqual(fixture.execute('prepare', headless=True), 124)
+                self.assertTrue(fixture.exists)
+                self.assertEqual(json.loads(fixture.path.read_text())['cleanup'], 'FAIL')
+                self.assertEqual(len(fixture.cleanup_records), 1)
+
+    def test_empty_expected_runtime_bucket_proves_absence_after_delete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def change(read, rows, _):
+                if read == 3:
+                    rows[RUNTIME] = []
+
+            fixture = LostCreateOutputFixture(directory, change)
+            self.assertEqual(fixture.execute('prepare', headless=True), 124)
+            self.assertFalse(fixture.exists)
+            self.assertEqual(json.loads(fixture.path.read_text())['cleanup'], 'PASS')
+            self.assertEqual(len(fixture.cleanup_records), 1)
 
     def test_untyped_legacy_receipt_cannot_recover_a_device_from_inventory(self):
         with tempfile.TemporaryDirectory() as directory:

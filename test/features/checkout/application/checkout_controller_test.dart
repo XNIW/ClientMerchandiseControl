@@ -143,6 +143,45 @@ void main() {
     expect(container.read(checkoutControllerProvider).isBusy, isFalse);
   });
 
+  test('preventivo scaduto sul server non può generare un ordine', () async {
+    final quote = checkoutTestQuoteSnapshot();
+    final repository = FakeCheckoutRepository()
+      ..createOutcomes.add(checkoutTestResponse(quote: quote))
+      ..confirmOutcomes.add(
+        CheckoutRemoteResponse(
+          status: CheckoutRemoteStatus.expired,
+          idempotent: false,
+          serverTime: quote.expiresAt,
+        ),
+      );
+    final store = MemoryCheckoutDraftStore();
+    final container = _container(repository: repository, store: store);
+    addTearDown(container.dispose);
+    await _waitFor(
+      container,
+      (state) => state.status == CheckoutViewStatus.ready,
+    );
+    await _reachReview(container);
+    final controller = container.read(checkoutControllerProvider.notifier);
+
+    await controller.createQuote();
+    expect(container.read(checkoutControllerProvider).quote?.id, quote.id);
+    expect(store.draft?.quoteId, quote.id);
+    await controller.confirmQuote();
+
+    final expired = container.read(checkoutControllerProvider);
+    expect(repository.confirmRequests.single.quoteId, quote.id);
+    expect(expired.failureKind, CheckoutFailureKind.expired);
+    expect(expired.quote, isNull);
+    expect(expired.pendingOperation, isNull);
+    expect(store.draft, isNotNull);
+    expect(store.draft?.quoteId, isNull);
+    expect(store.draft?.pendingOperation, isNull);
+    await controller.createOrder();
+    expect(repository.orderRequests, isEmpty);
+    expect(container.read(checkoutControllerProvider).order, isNull);
+  });
+
   test(
     'variazione prezzo richiede conferma esplicita e conferma idempotente',
     () async {

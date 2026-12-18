@@ -1373,7 +1373,7 @@
     "lib/features/customer_notifications/data/supabase_customer_notification_repository.dart": "02664a13c6c22e2833b6d8020c51ff1a3e40616e53222856ce11e425deea93c9",
     "lib/features/delivery_context/data/supabase_delivery_context_repository.dart": "7515ce576a0435cb31801df0db7219581d45ee6ae9196a2e0585dfb6885a8b44",
     "lib/features/delivery_tracking/data/supabase_delivery_tracking_repository.dart": "c45bfc1d6622af3d0a381f636b6abc9073952069266e2e927e44d3b6e392623e",
-    "lib/features/orders/data/supabase_customer_order_repository.dart": "4cf16949cc99dde590e849b92b5e97cbb9bcc75de62fd823116eec439c2be3ea",
+    "lib/features/orders/data/supabase_customer_order_repository.dart": "ddf1d73712e9995c4e623a1c79d7721147b8bb0d5c4efcfb7806e66ea2590f87",
     "lib/features/reservations/data/supabase_reservation_hold_repository.dart": "50ba4ec1656a38ee773113719451f8d775d1a19a491597d132e677bd87af2e38",
     "lib/features/reviews/data/supabase_customer_review_repository.dart": "f8fa38b718c26beb6894701ed92b673bb703d136b73e0e7976550f9a7296d1b8",
     "lib/features/storefront/data/supabase_storefront_repository.dart": "dfc9c0f91f98173814b7992f7212242cee4ea47df3e1bb19e4c0db53ff241c79"

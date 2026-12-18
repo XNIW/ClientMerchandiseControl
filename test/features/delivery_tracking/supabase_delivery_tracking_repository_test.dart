@@ -41,6 +41,31 @@ void main() {
     expect(snapshot.courierCoordinate?.latitude, -33.446);
   });
 
+  test(
+    'forwards a successful subscription independently of feed records',
+    () async {
+      final port = FakeDeliveryTrackingPort();
+      final repository = SupabaseDeliveryTrackingRepository(port: port);
+      var joined = 0;
+      final records = <DeliveryTrackingSnapshot>[];
+      final subscription = repository
+          .watch(orderId: trackingTestOrder, onSubscribed: () => joined++)
+          .listen(records.add);
+      addTearDown(() async {
+        await subscription.cancel();
+        await port.stream.close();
+      });
+      expect(joined, 0);
+      port.onSubscribed!();
+      expect(joined, 1);
+      expect(records, isEmpty);
+      port.stream.add(trackingRealtimeRecord());
+      await Future<void>.delayed(Duration.zero);
+      expect(records.single.version, 5);
+      expect(joined, 1);
+    },
+  );
+
   test('rejects extra internal UUIDs and terminal precise coordinates', () {
     final leaked = {...trackingLivePayload(), 'shopId': trackingTestSession};
     expect(() => parseDeliveryTrackingSnapshot(leaked), throwsFormatException);

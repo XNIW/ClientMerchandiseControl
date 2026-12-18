@@ -191,6 +191,309 @@ void main() {
     },
   );
 
+  test(
+    'reconciles an order completed during the initial Realtime join gap',
+    () async {
+      final repository = _SubscriptionGapRepository();
+      final cache = MemoryDeliveryTrackingCache();
+      final scheduler = ManualAppScheduler(start: trackingTestNow);
+      final container = _container(
+        repository: repository,
+        cache: cache,
+        scheduler: scheduler,
+        clock: scheduler.now,
+      );
+      addTearDown(() async {
+        container.dispose();
+        await repository.stream.close();
+      });
+      container.read(deliveryTrackingControllerProvider);
+      await container
+          .read(deliveryTrackingControllerProvider.notifier)
+          .open(trackingTestOrder);
+      await _flush();
+      final state = container.read(deliveryTrackingControllerProvider);
+      expect(repository.watchCalls, 1);
+      expect(state.snapshot?.isTerminal, isTrue);
+      expect(state.snapshot?.courierCoordinate, isNull);
+      expect(state.snapshot?.contactCapability, DeliveryContactCapability.none);
+      expect(cache.snapshot?.isTerminal, isTrue);
+      final reconciledLoads = repository.loadCalls;
+      expect(reconciledLoads, 2);
+      scheduler.advance(const Duration(hours: 2));
+      await _flush();
+      expect(repository.loadCalls, reconciledLoads);
+      expect(repository.watchCalls, 1);
+    },
+  );
+
+  test(
+    'reconciles once per successful join and ignores a retired subscription acknowledgement',
+    () async {
+      final repository = FakeDeliveryTrackingRepository();
+      final scheduler = ManualAppScheduler(start: trackingTestNow);
+      final container = _container(
+        repository: repository,
+        cache: MemoryDeliveryTrackingCache(),
+        scheduler: scheduler,
+        clock: scheduler.now,
+        pollInterval: const Duration(milliseconds: 10),
+      );
+      addTearDown(() async {
+        container.dispose();
+        await repository.stream.close();
+      });
+      final controller = container.read(
+        deliveryTrackingControllerProvider.notifier,
+      );
+      await controller.open(trackingTestOrder);
+      expect(repository.loadCalls, 1);
+      final firstAcknowledgement = repository.subscriptionCallbacks.single!;
+      firstAcknowledgement();
+      await _flush();
+      expect(repository.loadCalls, 2);
+      expect(repository.watchCalls, 1);
+      scheduler.advance(const Duration(milliseconds: 50));
+      await _flush();
+      expect(repository.loadCalls, 2);
+      expect(
+        container.read(deliveryTrackingControllerProvider).isPollingFallback,
+        isFalse,
+      );
+
+      await controller.setForeground(false);
+      firstAcknowledgement();
+      await _flush();
+      expect(repository.loadCalls, 2);
+      expect(repository.watchCancelCalls, 1);
+      await controller.setForeground(true);
+      expect(repository.loadCalls, 3);
+      expect(repository.watchCalls, 2);
+      firstAcknowledgement();
+      await _flush();
+      expect(repository.loadCalls, 3);
+      repository.subscriptionCallbacks.last!();
+      await _flush();
+      expect(repository.loadCalls, 4);
+      expect(repository.watchCalls, 2);
+      scheduler.advance(const Duration(milliseconds: 80));
+      await _flush();
+      expect(repository.loadCalls, 4);
+      expect(
+        container.read(deliveryTrackingControllerProvider).isPollingFallback,
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'terminal Realtime wins over an older in-flight subscription reconciliation',
+    () async {
+      final repository = _SubscriptionReconcileRaceRepository();
+      final cache = MemoryDeliveryTrackingCache();
+      final scheduler = ManualAppScheduler(start: trackingTestNow);
+      final container = _container(
+        repository: repository,
+        cache: cache,
+        scheduler: scheduler,
+        clock: scheduler.now,
+      );
+      addTearDown(() async {
+        if (!repository.reconciliation.isCompleted) {
+          repository.reconciliation.complete(trackingLiveSnapshot(version: 5));
+        }
+        container.dispose();
+        await repository.stream.close();
+      });
+      final controller = container.read(
+        deliveryTrackingControllerProvider.notifier,
+      );
+      await controller.open(trackingTestOrder);
+      repository.onSubscribed!();
+      await repository.reconciliationStarted.future;
+      repository.stream.add(_terminalSnapshot(version: 6));
+      await _waitFor(container, (state) => state.snapshot?.isTerminal == true);
+      await _flush();
+      final savesAtTerminal = cache.saveCalls;
+      repository.reconciliation.complete(
+        parseDeliveryTrackingSnapshot({
+          ...trackingLivePayload(version: 5),
+          'contactCapability': 'store_phone',
+        }),
+      );
+      await _flush();
+      var snapshot = container
+          .read(deliveryTrackingControllerProvider)
+          .snapshot!;
+      expect(snapshot.isTerminal, isTrue);
+      expect(snapshot.courierCoordinate, isNull);
+      expect(snapshot.contactCapability, DeliveryContactCapability.none);
+      expect(cache.snapshot!.isTerminal, isTrue);
+      expect(cache.saveCalls, savesAtTerminal);
+      expect(repository.loadCalls, 2);
+      expect(repository.watchCalls, 1);
+      repository.onSubscribed!();
+      scheduler.advance(const Duration(minutes: 15));
+      await _flush();
+      snapshot = container.read(deliveryTrackingControllerProvider).snapshot!;
+      expect(snapshot.isTerminal, isTrue);
+      expect(repository.loadCalls, 2);
+      expect(repository.watchCalls, 1);
+      expect(scheduler.activeTaskCount, 0);
+    },
+  );
+
+  for (final terminal in [false, true]) {
+    test(
+      'join reconciliation timeout retries on fallback until authoritative read (terminal: $terminal)',
+      () async {
+        final repository = FakeDeliveryTrackingRepository();
+        final cache = MemoryDeliveryTrackingCache();
+        final scheduler = ManualAppScheduler(start: trackingTestNow);
+        final container = _container(
+          repository: repository,
+          cache: cache,
+          scheduler: scheduler,
+          clock: scheduler.now,
+          pollInterval: const Duration(milliseconds: 15),
+        );
+        addTearDown(() async {
+          container.dispose();
+          await repository.stream.close();
+        });
+        await container
+            .read(deliveryTrackingControllerProvider.notifier)
+            .open(trackingTestOrder);
+        repository
+          ..snapshot = terminal
+              ? _terminalSnapshot(version: 6)
+              : trackingLiveSnapshot()
+          ..loadError = const DeliveryTrackingRepositoryException(
+            DeliveryTrackingFailureKind.timeout,
+          );
+        repository.subscriptionCallbacks.single!();
+        await _flush();
+        expect(
+          repository.loadCalls,
+          2,
+          reason: 'One immediate REST request for the ACK.',
+        );
+        expect(
+          container.read(deliveryTrackingControllerProvider).isPollingFallback,
+          isTrue,
+        );
+        expect(repository.watchCalls, 1);
+        repository.stream.add(trackingLiveSnapshot(version: 3));
+        await _flush();
+        expect(
+          container.read(deliveryTrackingControllerProvider).isPollingFallback,
+          isTrue,
+          reason: 'An older feed event cannot prove the join gap closed.',
+        );
+        repository.loadError = null;
+        scheduler.advance(const Duration(milliseconds: 15));
+        await _flush();
+        final state = container.read(deliveryTrackingControllerProvider);
+        expect(state.status, DeliveryTrackingStatus.ready);
+        expect(state.snapshot!.isTerminal, terminal);
+        expect(state.isPollingFallback, isFalse);
+        if (terminal) {
+          expect(state.snapshot!.courierCoordinate, isNull);
+          expect(
+            state.snapshot!.contactCapability,
+            DeliveryContactCapability.none,
+          );
+          expect(scheduler.activeTaskCount, 0);
+        }
+        expect(repository.loadCalls, 3);
+        expect(repository.watchCalls, 1);
+        scheduler.advance(const Duration(milliseconds: 80));
+        await _flush();
+        expect(repository.loadCalls, 3);
+        expect(repository.watchCalls, 1);
+      },
+    );
+  }
+
+  test(
+    'a newer Realtime snapshot closes the failed join reconciliation',
+    () async {
+      final repository = FakeDeliveryTrackingRepository();
+      final scheduler = ManualAppScheduler(start: trackingTestNow);
+      final container = _container(
+        repository: repository,
+        cache: MemoryDeliveryTrackingCache(),
+        scheduler: scheduler,
+        clock: scheduler.now,
+        pollInterval: const Duration(milliseconds: 15),
+      );
+      addTearDown(() async {
+        container.dispose();
+        await repository.stream.close();
+      });
+      await container
+          .read(deliveryTrackingControllerProvider.notifier)
+          .open(trackingTestOrder);
+      repository.loadError = const DeliveryTrackingRepositoryException(
+        DeliveryTrackingFailureKind.offline,
+      );
+      repository.subscriptionCallbacks.single!();
+      await _flush();
+      expect(repository.loadCalls, 2);
+      expect(
+        container.read(deliveryTrackingControllerProvider).isPollingFallback,
+        isTrue,
+      );
+      repository.stream.add(trackingLiveSnapshot(version: 5));
+      await _flush();
+      expect(
+        container.read(deliveryTrackingControllerProvider).snapshot?.version,
+        5,
+      );
+      expect(
+        container.read(deliveryTrackingControllerProvider).isPollingFallback,
+        isFalse,
+      );
+      scheduler.advance(const Duration(milliseconds: 80));
+      await _flush();
+      expect(repository.loadCalls, 2);
+      expect(repository.watchCalls, 1);
+    },
+  );
+
+  test(
+    'a later successful channel rejoin supersedes the pending earlier reconciliation',
+    () async {
+      final repository = _SubscriptionReconcileRaceRepository();
+      final container = _container(
+        repository: repository,
+        cache: MemoryDeliveryTrackingCache(),
+      );
+      addTearDown(() async {
+        if (!repository.reconciliation.isCompleted) {
+          repository.reconciliation.complete(trackingLiveSnapshot(version: 99));
+        }
+        container.dispose();
+        await repository.stream.close();
+      });
+      await container
+          .read(deliveryTrackingControllerProvider.notifier)
+          .open(trackingTestOrder);
+      repository.onSubscribed!();
+      await repository.reconciliationStarted.future;
+      repository.onSubscribed!();
+      await _waitFor(container, (state) => state.snapshot?.version == 5);
+      repository.reconciliation.complete(trackingLiveSnapshot(version: 99));
+      await _flush();
+      expect(
+        container.read(deliveryTrackingControllerProvider).snapshot?.version,
+        5,
+      );
+      expect(repository.loadCalls, 3);
+      expect(repository.watchCalls, 1);
+    },
+  );
+
   test('Realtime sano non esegue polling periodico', () async {
     final repository = FakeDeliveryTrackingRepository();
     final scheduler = ManualAppScheduler(start: trackingTestNow);
@@ -1681,8 +1984,77 @@ final class _PausedTrackingLoadRepository
   }
 
   @override
-  Stream<DeliveryTrackingSnapshot> watch({required String orderId}) {
+  Stream<DeliveryTrackingSnapshot> watch({
+    required String orderId,
+    void Function()? onSubscribed,
+  }) {
     watchCalls++;
+    return stream.stream;
+  }
+}
+
+final class _SubscriptionGapRepository implements DeliveryTrackingRepository {
+  var loadCalls = 0;
+  var watchCalls = 0;
+  final stream = StreamController<DeliveryTrackingSnapshot>.broadcast();
+  DeliveryTrackingSnapshot snapshot = parseDeliveryTrackingSnapshot({
+    ...trackingLivePayload(),
+    'contactCapability': 'store_phone',
+  });
+
+  @override
+  Future<DeliveryTrackingSnapshot> load({
+    required String shopSlug,
+    required String orderId,
+  }) async {
+    loadCalls++;
+    return snapshot;
+  }
+
+  @override
+  Stream<DeliveryTrackingSnapshot> watch({
+    required String orderId,
+    void Function()? onSubscribed,
+  }) {
+    watchCalls++;
+    // The server completed the order after the first REST response but before
+    // this observer subscribed. No Realtime event follows the successful join.
+    snapshot = _terminalSnapshot(version: 6);
+    scheduleMicrotask(() => onSubscribed?.call());
+    return stream.stream;
+  }
+}
+
+final class _SubscriptionReconcileRaceRepository
+    implements DeliveryTrackingRepository {
+  var loadCalls = 0;
+  var watchCalls = 0;
+  void Function()? onSubscribed;
+  final reconciliationStarted = Completer<void>();
+  final reconciliation = Completer<DeliveryTrackingSnapshot>();
+  final stream = StreamController<DeliveryTrackingSnapshot>.broadcast();
+
+  @override
+  Future<DeliveryTrackingSnapshot> load({
+    required String shopSlug,
+    required String orderId,
+  }) async {
+    loadCalls++;
+    if (loadCalls == 1) return trackingLiveSnapshot();
+    if (loadCalls == 2) {
+      reconciliationStarted.complete();
+      return reconciliation.future;
+    }
+    return trackingLiveSnapshot(version: 5);
+  }
+
+  @override
+  Stream<DeliveryTrackingSnapshot> watch({
+    required String orderId,
+    void Function()? onSubscribed,
+  }) {
+    watchCalls++;
+    this.onSubscribed = onSubscribed;
     return stream.stream;
   }
 }

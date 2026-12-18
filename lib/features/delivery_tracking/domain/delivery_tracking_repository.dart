@@ -6,7 +6,12 @@ abstract interface class DeliveryTrackingRepository {
     required String orderId,
   });
 
-  Stream<DeliveryTrackingSnapshot> watch({required String orderId});
+  /// [onSubscribed] runs after the transport confirms a successful subscription,
+  /// including a successful rejoin. It is not a tracking snapshot.
+  Stream<DeliveryTrackingSnapshot> watch({
+    required String orderId,
+    void Function()? onSubscribed,
+  });
 }
 
 abstract interface class DeliveryTrackingCacheStore {

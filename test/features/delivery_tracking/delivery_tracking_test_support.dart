@@ -112,6 +112,7 @@ final class FakeDeliveryTrackingPort implements DeliveryTrackingPort {
   String? function;
   Map<String, Object?>? parameters;
   final stream = StreamController<Object?>.broadcast();
+  void Function()? onSubscribed;
 
   @override
   Future<Object?> invoke(
@@ -124,7 +125,10 @@ final class FakeDeliveryTrackingPort implements DeliveryTrackingPort {
   }
 
   @override
-  Stream<Object?> watchOrder(String orderId) => stream.stream;
+  Stream<Object?> watchOrder(String orderId, {void Function()? onSubscribed}) {
+    this.onSubscribed = onSubscribed;
+    return stream.stream;
+  }
 }
 
 final class FakeDeliveryTrackingRepository
@@ -146,6 +150,7 @@ final class FakeDeliveryTrackingRepository
   var loadCalls = 0;
   var watchCalls = 0;
   var watchCancelCalls = 0;
+  final subscriptionCallbacks = <void Function()?>[];
   Completer<void>? watchCancelStarted;
   Completer<void>? watchCancelRelease;
   late final StreamController<DeliveryTrackingSnapshot> stream;
@@ -161,8 +166,12 @@ final class FakeDeliveryTrackingRepository
   }
 
   @override
-  Stream<DeliveryTrackingSnapshot> watch({required String orderId}) {
+  Stream<DeliveryTrackingSnapshot> watch({
+    required String orderId,
+    void Function()? onSubscribed,
+  }) {
     watchCalls++;
+    subscriptionCallbacks.add(onSubscribed);
     return stream.stream;
   }
 }

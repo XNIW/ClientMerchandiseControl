@@ -10,7 +10,7 @@ import '../domain/delivery_tracking_repository.dart';
 abstract interface class DeliveryTrackingPort {
   Future<Object?> invoke(String function, Map<String, Object?> parameters);
 
-  Stream<Object?> watchOrder(String orderId);
+  Stream<Object?> watchOrder(String orderId, {void Function()? onSubscribed});
 }
 
 final class PlatformDeliveryTrackingPort implements DeliveryTrackingPort {
@@ -24,38 +24,38 @@ final class PlatformDeliveryTrackingPort implements DeliveryTrackingPort {
   }
 
   @override
-  Stream<Object?> watchOrder(String orderId) {
+  Stream<Object?> watchOrder(String orderId, {void Function()? onSubscribed}) {
     late final StreamController<Object?> controller;
     RealtimeChannel? channel;
     controller = StreamController<Object?>(
       onListen: () {
-        channel =
-            _client
-                .channel('storefront-delivery-tracking:$orderId')
-                .onPostgresChanges(
-                  event: PostgresChangeEvent.all,
-                  schema: 'public',
-                  table: 'storefront_delivery_tracking_feed',
-                  filter: PostgresChangeFilter(
-                    type: PostgresChangeFilterType.eq,
-                    column: 'order_id',
-                    value: orderId,
-                  ),
-                  callback: (payload) {
-                    if (payload.newRecord.isNotEmpty && !controller.isClosed) {
-                      controller.add(payload.newRecord);
-                    }
-                  },
-                )
-              ..subscribe((status, error) {
-                if ((status == RealtimeSubscribeStatus.channelError ||
-                        status == RealtimeSubscribeStatus.timedOut) &&
-                    !controller.isClosed) {
-                  controller.addError(
-                    const DeliveryTrackingRealtimeException(),
-                  );
+        final active = _client
+            .channel('storefront-delivery-tracking:$orderId')
+            .onPostgresChanges(
+              event: PostgresChangeEvent.all,
+              schema: 'public',
+              table: 'storefront_delivery_tracking_feed',
+              filter: PostgresChangeFilter(
+                type: PostgresChangeFilterType.eq,
+                column: 'order_id',
+                value: orderId,
+              ),
+              callback: (payload) {
+                if (payload.newRecord.isNotEmpty && !controller.isClosed) {
+                  controller.add(payload.newRecord);
                 }
-              });
+              },
+            );
+        channel = active;
+        active.subscribe((status, error) {
+          if (channel != active || controller.isClosed) return;
+          if (status == RealtimeSubscribeStatus.subscribed) {
+            onSubscribed?.call();
+          } else if (status == RealtimeSubscribeStatus.channelError ||
+              status == RealtimeSubscribeStatus.timedOut) {
+            controller.addError(const DeliveryTrackingRealtimeException());
+          }
+        });
       },
       onCancel: () async {
         final active = channel;
@@ -114,9 +114,12 @@ final class SupabaseDeliveryTrackingRepository
   }
 
   @override
-  Stream<DeliveryTrackingSnapshot> watch({required String orderId}) {
+  Stream<DeliveryTrackingSnapshot> watch({
+    required String orderId,
+    void Function()? onSubscribed,
+  }) {
     _requireUuid(orderId);
-    return port.watchOrder(orderId).map((raw) {
+    return port.watchOrder(orderId, onSubscribed: onSubscribed).map((raw) {
       final record = _strictMap(raw, _realtimeKeys, 'delivery_tracking_feed');
       final snapshot = parseDeliveryTrackingSnapshot({
         'apiVersion': 'delivery-tracking-snapshot.v1',

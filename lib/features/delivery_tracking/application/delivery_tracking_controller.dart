@@ -94,6 +94,8 @@ final class DeliveryTrackingController
   String? _shopSlug;
   String? _orderId;
   var _generation = 0;
+  var _subscriptionEpoch = 0;
+  Object? _pendingReconciliation;
   var _reconnectAttempt = 0;
   var _disposed = false;
   var _foreground = true;
@@ -306,7 +308,14 @@ final class DeliveryTrackingController
     }
   }
 
-  Future<void> _load(int generation, String orderId) async {
+  Future<void> _load(
+    int generation,
+    String orderId, {
+    Object? reconciliation,
+  }) async {
+    if (!_isCurrent(generation, orderId, reconciliation: reconciliation)) {
+      return;
+    }
     _expireCurrentFreshness();
     final subjectId = _subjectId;
     final shopSlug = _shopSlug;
@@ -316,7 +325,9 @@ final class DeliveryTrackingController
       final snapshot = await ref
           .read(deliveryTrackingRepositoryProvider)
           .load(shopSlug: shopSlug, orderId: orderId);
-      if (!_isCurrent(generation, orderId)) return;
+      if (!_isCurrent(generation, orderId, reconciliation: reconciliation)) {
+        return;
+      }
       if (snapshot.orderId != orderId) {
         throw const DeliveryTrackingRepositoryException(
           DeliveryTrackingFailureKind.invalid,
@@ -329,9 +340,16 @@ final class DeliveryTrackingController
         subjectId: subjectId,
         shopSlug: shopSlug,
         authoritative: true,
+        reconciliation: reconciliation,
       );
+      if (reconciliation != null &&
+          _isCurrent(generation, orderId, reconciliation: reconciliation)) {
+        _markRealtimeHealthy();
+      }
     } on Object catch (error) {
-      if (!_isCurrent(generation, orderId)) return;
+      if (!_isCurrent(generation, orderId, reconciliation: reconciliation)) {
+        return;
+      }
       final failure = _failure(error);
       if (failure == DeliveryTrackingFailureKind.unauthorized) {
         _cacheContextOnly = false;
@@ -382,70 +400,118 @@ final class DeliveryTrackingController
           isPollingFallback: state.isPollingFallback,
         ),
       );
+      if (reconciliation != null &&
+          (failure == DeliveryTrackingFailureKind.offline ||
+              failure == DeliveryTrackingFailureKind.timeout ||
+              failure == DeliveryTrackingFailureKind.unavailable)) {
+        // The channel is joined, but the authoritative read did not close the
+        // gap. Retry on the existing fallback cadence, without another
+        // immediate request. A successful read or newer feed stops this timer.
+        _startPollingFallback(generation, orderId, immediate: false);
+      }
     }
   }
 
   void _startRuntime(int generation, String orderId) {
-    if (!_isCurrent(generation, orderId) || !_runtimeAllowed) return;
+    if (!_isCurrent(generation, orderId) ||
+        !_runtimeAllowed ||
+        _subscription != null) {
+      return;
+    }
     _subscribe(generation, orderId);
-    if (state.failure == DeliveryTrackingFailureKind.offline ||
-        state.failure == DeliveryTrackingFailureKind.timeout ||
-        state.failure == DeliveryTrackingFailureKind.unavailable) {
+    if (_pendingReconciliation == null &&
+        (state.failure == DeliveryTrackingFailureKind.offline ||
+            state.failure == DeliveryTrackingFailureKind.timeout ||
+            state.failure == DeliveryTrackingFailureKind.unavailable)) {
       _startPollingFallback(generation, orderId);
     }
   }
 
   void _subscribe(int generation, String orderId) {
+    final subscriptionEpoch = ++_subscriptionEpoch;
+    _pendingReconciliation = null;
     unawaited(_subscription?.cancel());
+    bool isCurrentSubscription() =>
+        _isCurrent(generation, orderId, subscriptionEpoch: subscriptionEpoch);
     _subscription = ref
         .read(deliveryTrackingRepositoryProvider)
-        .watch(orderId: orderId)
+        .watch(
+          orderId: orderId,
+          onSubscribed: () {
+            if (!isCurrentSubscription()) return;
+            _markRealtimeHealthy();
+            // REST before the acknowledged join cannot see updates committed in
+            // the interval before the channel began receiving them. A rejoin
+            // on the same watch also opens a new gap with its own token.
+            final reconciliation = Object();
+            _pendingReconciliation = reconciliation;
+            unawaited(
+              _load(generation, orderId, reconciliation: reconciliation),
+            );
+          },
+        )
         .listen(
           (snapshot) async {
-            if (!_isCurrent(generation, orderId)) return;
+            if (!isCurrentSubscription()) return;
             if (snapshot.orderId != orderId) return;
-            _markRealtimeHealthy();
+            final reconciliation = _pendingReconciliation;
+            if (reconciliation == null) _markRealtimeHealthy();
             final subjectId = _subjectId;
             final shopSlug = _shopSlug;
             if (subjectId == null || shopSlug == null) return;
-            await _commitSnapshot(
+            final accepted = await _commitSnapshot(
               generation,
               orderId,
               snapshot,
               subjectId: subjectId,
               shopSlug: shopSlug,
-              realtimeHealthy: true,
+              realtimeHealthy: reconciliation == null,
             );
+            if (accepted &&
+                reconciliation != null &&
+                isCurrentSubscription() &&
+                identical(_pendingReconciliation, reconciliation)) {
+              _markRealtimeHealthy();
+            }
           },
           onError: (Object _) {
-            if (!_isCurrent(generation, orderId)) return;
+            if (!isCurrentSubscription()) return;
+            _pendingReconciliation = null;
             _startPollingFallback(generation, orderId);
             _scheduleReconnect(generation, orderId);
           },
           onDone: () {
-            if (!_isCurrent(generation, orderId)) return;
+            if (!isCurrentSubscription()) return;
+            _pendingReconciliation = null;
             _startPollingFallback(generation, orderId);
             _scheduleReconnect(generation, orderId);
           },
         );
   }
 
-  void _startPollingFallback(int generation, String orderId) {
+  void _startPollingFallback(
+    int generation,
+    String orderId, {
+    bool immediate = true,
+  }) {
     if (!_isCurrent(generation, orderId) || !_runtimeAllowed) return;
     if (!state.isPollingFallback) {
       _publish(state.copyWith(isPollingFallback: true));
     }
     if (_pollTimer != null) return;
-    unawaited(_load(generation, orderId));
+    if (immediate) unawaited(_load(generation, orderId));
     _pollTimer = ref
         .read(appSchedulerProvider)
         .periodic(
           ref.read(deliveryTrackingPollIntervalProvider),
-          () => unawaited(_load(generation, orderId)),
+          () => unawaited(
+            _load(generation, orderId, reconciliation: _pendingReconciliation),
+          ),
         );
   }
 
   void _markRealtimeHealthy() {
+    _pendingReconciliation = null;
     _reconnectAttempt = 0;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
@@ -500,13 +566,16 @@ final class DeliveryTrackingController
     required String shopSlug,
     bool realtimeHealthy = false,
     bool authoritative = false,
+    Object? reconciliation,
   }) async {
     final previous = _snapshotCommitTail;
     final turn = Completer<void>();
     _snapshotCommitTail = turn.future;
     await previous;
     try {
-      if (!_isCurrent(generation, orderId)) return false;
+      if (!_isCurrent(generation, orderId, reconciliation: reconciliation)) {
+        return false;
+      }
       final current = state.snapshot;
       final rehydrateCachedContext =
           authoritative &&
@@ -530,7 +599,7 @@ final class DeliveryTrackingController
             snapshot: adjustedCurrent,
             isRefreshing: false,
             failure: null,
-            isPollingFallback: realtimeHealthy
+            isPollingFallback: realtimeHealthy || adjustedCurrent.isTerminal
                 ? false
                 : state.isPollingFallback,
           ),
@@ -546,7 +615,9 @@ final class DeliveryTrackingController
         return false;
       }
       await _accept(snapshot, subjectId: subjectId, shopSlug: shopSlug);
-      if (!_isCurrent(generation, orderId)) return false;
+      if (!_isCurrent(generation, orderId, reconciliation: reconciliation)) {
+        return false;
+      }
       _cacheContextOnly = false;
       _publish(
         state.copyWith(
@@ -554,7 +625,9 @@ final class DeliveryTrackingController
           snapshot: _freshnessAdjusted(snapshot),
           failure: null,
           isRefreshing: false,
-          isPollingFallback: realtimeHealthy ? false : state.isPollingFallback,
+          isPollingFallback: realtimeHealthy || snapshot.isTerminal
+              ? false
+              : state.isPollingFallback,
         ),
       );
       _scheduleFreshnessExpiry(generation, orderId, state.snapshot!);
@@ -641,6 +714,8 @@ final class DeliveryTrackingController
   }
 
   Future<void> _stopRuntime() async {
+    _subscriptionEpoch++;
+    _pendingReconciliation = null;
     _pollTimer?.cancel();
     _pollTimer = null;
     _reconnectTimer?.cancel();
@@ -729,12 +804,22 @@ final class DeliveryTrackingController
     );
   }
 
-  bool _isCurrent(int generation, String orderId) =>
+  bool _isCurrent(
+    int generation,
+    String orderId, {
+    int? subscriptionEpoch,
+    Object? reconciliation,
+  }) =>
       !_disposed &&
       generation == _generation &&
       orderId == _orderId &&
       _subjectId != null &&
-      _shopSlug != null;
+      _shopSlug != null &&
+      (subscriptionEpoch == null ||
+          (subscriptionEpoch == _subscriptionEpoch && _runtimeAllowed)) &&
+      (reconciliation == null ||
+          (identical(reconciliation, _pendingReconciliation) &&
+              _runtimeAllowed));
 
   bool get _runtimeAllowed => _foreground && _routeVisible;
 

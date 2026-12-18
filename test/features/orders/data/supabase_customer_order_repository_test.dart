@@ -151,6 +151,87 @@ void main() {
     expect(detail.fulfillment.destinationTitle, 'Tienda Centro');
   });
 
+  test('detail delivery legge lo snapshot storico senza metadata V3', () async {
+    port.response = _deliveryDetailWirePayload();
+
+    final detail = await repository.loadOrder(
+      shopSlug: orderTestShop,
+      orderId: orderTestOrder,
+    );
+
+    expect(detail.status, CustomerOrderStatus.outForDelivery);
+    expect(detail.timeline, hasLength(5));
+    expect(detail.totalClp, 1700);
+    expect(detail.fulfillment.destinationTitle, 'Cliente sintetico');
+  });
+
+  test('detail delivery accetta addressVersion del checkout V2', () async {
+    port.response = _deliveryDetailWirePayload(
+      addressMetadata: {'addressVersion': 2},
+    );
+
+    final detail = await repository.loadOrder(
+      shopSlug: orderTestShop,
+      orderId: orderTestOrder,
+    );
+
+    expect(detail.status, CustomerOrderStatus.outForDelivery);
+    expect(detail.timeline, hasLength(5));
+    expect(detail.totalClp, 1700);
+    expect(detail.fulfillment.destinationTitle, 'Cliente sintetico');
+  });
+
+  test(
+    'detail delivery accetta il telefono dello snapshot senza esporlo',
+    () async {
+      port.response = _deliveryDetailWirePayload(
+        addressMetadata: {
+          'addressVersion': 2,
+          'recipientPhoneE164': '+56900000000',
+        },
+      );
+
+      final detail = await repository.loadOrder(
+        shopSlug: orderTestShop,
+        orderId: orderTestOrder,
+      );
+
+      expect(detail.fulfillment.destinationTitle, 'Cliente sintetico');
+      expect(detail.fulfillment.destinationLines, [
+        'Calle sintética 123',
+        'Santiago, Metropolitana',
+      ]);
+      expect(detail.totalClp, 1700);
+    },
+  );
+
+  test(
+    'detail delivery rifiuta metadata indirizzo invalidi o inattesi',
+    () async {
+      for (final fields in <Map<String, Object?>>[
+        {'addressVersion': 0},
+        {'addressVersion': -1},
+        {'addressVersion': '2'},
+        {'addressVersion': 1.5},
+        {'addressVersion': true},
+        {'recipientPhoneE164': '123'},
+        {'recipientPhoneE164': '+0123456789'},
+        {'recipientPhoneE164': '+5690000000000000'},
+        {'recipientPhoneE164': 56900000000},
+        {'addressVersion': 2, 'ownerUserId': orderTestOwner},
+      ]) {
+        port.response = _deliveryDetailWirePayload(addressMetadata: fields);
+        await expectLater(
+          repository.loadOrder(
+            shopSlug: orderTestShop,
+            orderId: orderTestOrder,
+          ),
+          throwsA(_failure(CustomerOrderFailureKind.unexpected)),
+        );
+      }
+    },
+  );
+
   test(
     'cancel invia versione e chiave idempotente senza totale client',
     () async {
@@ -337,6 +418,80 @@ void main() {
       throwsA(_failure(CustomerOrderFailureKind.timeout)),
     );
   });
+}
+
+Map<String, Object?> _deliveryDetailWirePayload({
+  Map<String, Object?> addressMetadata = const {},
+}) {
+  // Wire shape from customer_order_detail_v1 after the real checkout V2
+  // and five order status events, with deterministic synthetic identifiers.
+  final payload = orderTestDetailPayload(
+    status: 'out_for_delivery',
+    version: 5,
+    cancellationAllowed: false,
+    idempotent: true,
+  );
+  final original = payload['fulfillment']! as Map<String, Object?>;
+  final placed = DateTime.parse(payload['placedAt']! as String);
+  const statuses = [
+    'confirmed',
+    'accepted',
+    'preparing',
+    'ready',
+    'out_for_delivery',
+  ];
+  return {
+    ...payload,
+    'fulfillmentMode': 'delivery',
+    'fulfillment': {
+      'mode': 'delivery',
+      'slot': original['slot'],
+      'address': {
+        'addressId': 'a3000000-0000-4000-8000-000000000001',
+        'recipientName': 'Cliente sintetico',
+        'addressLine1': 'Calle sintética 123',
+        'commune': 'Santiago',
+        'region': 'Metropolitana',
+        'countryCode': 'CL',
+        ...addressMetadata,
+      },
+      'deliveryZone': {
+        'id': 'a4000000-0000-4000-8000-000000000001',
+        'name': 'Zona sintética',
+        'region': 'Metropolitana',
+        'feeClp': 500,
+      },
+    },
+    'subtotalClp': 1200,
+    'deliveryFeeClp': 500,
+    'totalClp': 1700,
+    'items': [
+      {
+        'publicationId': orderTestPublication,
+        'publicName': 'Café público',
+        'quantity': 1,
+        'unitPriceClp': 1200,
+        'compareAtPriceClp': 1500,
+        'lineTotalClp': 1200,
+      },
+    ],
+    'timeline': [
+      for (final (index, status) in statuses.indexed)
+        {
+          'eventVersion': index + 1,
+          'status': status,
+          'actorKind': index == 0 ? 'system' : 'admin',
+          'createdAt': placed.add(Duration(seconds: index)).toIso8601String(),
+        },
+    ],
+    'cancellation': {
+      'enabled': false,
+      'allowed': false,
+      'deadline': orderTestNow
+          .add(const Duration(minutes: 10))
+          .toIso8601String(),
+    },
+  };
 }
 
 Map<String, Object?> _reorderPreviewPayload() => {

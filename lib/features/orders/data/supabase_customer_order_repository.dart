@@ -808,6 +808,8 @@ CustomerOrderFulfillment _parseFulfillment(
       'postalCode',
       'countryCode',
       'deliveryInstructions',
+      'recipientPhoneE164',
+      'addressVersion',
     }, 'customer_order_address');
     const requiredAddress = {
       'addressId',
@@ -821,6 +823,15 @@ CustomerOrderFulfillment _parseFulfillment(
       throw const FormatException('customer_order_address_required');
     }
     _requiredUuid(address, 'addressId');
+    final phone = _safeOptionalText(address, 'recipientPhoneE164', 16);
+    if (phone != null && !RegExp(r'^\+[1-9][0-9]{7,14}$').hasMatch(phone)) {
+      throw const FormatException('customer_order_address_phone');
+    }
+    final addressVersion = address['addressVersion'];
+    if (addressVersion != null &&
+        (addressVersion is! int || addressVersion < 1)) {
+      throw const FormatException('customer_order_address_version');
+    }
     destinationTitle = _safeRequiredText(address, 'recipientName', 160);
     destinationLines = [
       _safeRequiredText(address, 'addressLine1', 200),

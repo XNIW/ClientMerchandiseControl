@@ -2,19 +2,37 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:client_merchandise_control/app/client_merchandise_control_app.dart';
+import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
+import 'package:client_merchandise_control/features/account/application/customer_account_providers.dart';
 import 'package:client_merchandise_control/features/account/presentation/account_screen.dart';
 import 'package:client_merchandise_control/features/auth/application/auth_providers.dart';
 import 'package:client_merchandise_control/features/auth/data/auth_callback_source.dart';
 import 'package:client_merchandise_control/features/auth/domain/auth_repository.dart';
 import 'package:client_merchandise_control/features/auth/domain/authenticated_customer.dart';
+import 'package:client_merchandise_control/features/cart/application/cart_providers.dart';
 import 'package:client_merchandise_control/features/cart/presentation/cart_screen.dart';
+import 'package:client_merchandise_control/features/catalog/application/search_assist_controller.dart';
 import 'package:client_merchandise_control/features/catalog/presentation/catalog_screen.dart';
+import 'package:client_merchandise_control/features/checkout/application/checkout_providers.dart';
+import 'package:client_merchandise_control/features/customer_devices/application/customer_device_providers.dart';
+import 'package:client_merchandise_control/features/customer_notifications/application/customer_notification_providers.dart';
+import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_providers.dart';
 import 'package:client_merchandise_control/features/home/presentation/home_screen.dart';
+import 'package:client_merchandise_control/features/orders/application/customer_order_providers.dart';
+import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
+import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+
+import '../test/features/cart/cart_mutation_fixture.dart';
+import '../test/features/checkout/checkout_test_support.dart';
+import '../test/features/customer_devices/customer_device_test_support.dart';
+import '../test/features/orders/customer_order_test_support.dart';
+import '../test/support/commerce_surface_fixtures.dart';
+import '../test/support/storefront_surface_fixtures.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -191,6 +209,11 @@ Widget _testApp(
   _IntegrationAuthRepository repository,
   _IntegrationCallbackSource source,
 ) {
+  // Isola i repository della shell senza sostituire l'identità di sessione.
+  final fixtures = Task054VisualFixtures(state: Task054VisualState.empty);
+  fixtures.account.profile = null;
+  final storefront = Task054StorefrontRpcFixture(Task054StorefrontState.empty);
+  final search = Task054SearchFixture(Task054StorefrontState.empty);
   return ProviderScope(
     overrides: [
       appConfigProvider.overrideWithValue(AppConfig.authFlowTest()),
@@ -198,6 +221,38 @@ Widget _testApp(
         (config) async => repository,
       ),
       authCallbackSourceProvider.overrideWithValue(source),
+      backendReadinessRepositoryProvider.overrideWithValue(
+        const Task054ReadyRepository(),
+      ),
+      storefrontRpcInvokerProvider.overrideWithValue(storefront.call),
+      storefrontCacheRepositoryProvider.overrideWithValue(
+        const DisabledStorefrontCacheRepository(),
+      ),
+      searchAssistRepositoryProvider.overrideWithValue(search),
+      searchHistoryStoreProvider.overrideWithValue(search),
+      customerAccountRepositoryProvider.overrideWithValue(fixtures.account),
+      deliveryContextRepositoryProvider.overrideWithValue(fixtures.delivery),
+      deliveryContextCacheProvider.overrideWithValue(fixtures.deliveryCache),
+      customerOrderRepositoryProvider.overrideWithValue(
+        FakeCustomerOrderRepository()
+          ..listOutcomes.add(orderTestPage(orders: [])),
+      ),
+      customerOrderCacheStoreProvider.overrideWithValue(
+        MemoryCustomerOrderCacheStore(),
+      ),
+      guestCartStoreProvider.overrideWithValue(Guest()),
+      customerCartRepositoryProvider.overrideWithValue(Remote([])),
+      checkoutDraftStoreProvider.overrideWithValue(MemoryCheckoutDraftStore()),
+      customerNotificationRepositoryProvider.overrideWithValue(fixtures.inbox),
+      customerNotificationCacheProvider.overrideWithValue(
+        fixtures.notificationCache,
+      ),
+      customerDeviceRepositoryProvider.overrideWithValue(
+        FakeCustomerDeviceRepository(),
+      ),
+      customerDeviceLocalStoreProvider.overrideWithValue(
+        MemoryCustomerDeviceStore(),
+      ),
     ],
     child: const ClientMerchandiseControlApp(locale: Locale('es')),
   );

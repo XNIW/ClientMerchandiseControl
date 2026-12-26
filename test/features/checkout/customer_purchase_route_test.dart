@@ -11,10 +11,13 @@ import 'package:client_merchandise_control/features/checkout/domain/checkout_mod
 import 'package:client_merchandise_control/features/checkout/domain/checkout_repository.dart';
 import 'package:client_merchandise_control/features/customer_notifications/application/customer_notification_providers.dart';
 import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_controller.dart';
+import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_providers.dart';
+import 'package:client_merchandise_control/features/delivery_context/domain/delivery_context_repository.dart';
 import 'package:client_merchandise_control/features/orders/domain/customer_order_models.dart';
 import 'package:client_merchandise_control/features/reservations/application/reservation_hold_providers.dart';
 import 'package:client_merchandise_control/features/reviews/application/customer_review_providers.dart';
 import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
+import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -56,6 +59,78 @@ void registerPurchaseTests({PurchaseRestart? restart}) {
   if (TestWidgetsFlutterBinding.ensureInitialized()
       is AutomatedTestWidgetsFlutterBinding) {
     setUpAll(loadClientHostVisualFonts);
+  }
+  if (restart == null) {
+    testWidgets(
+      'Home non ripropone ritiro o indirizzo predefinito dopo A-B-A',
+      (tester) async {
+        final fixture = Task054VisualFixtures(state: Task054VisualState.loaded);
+        fixture.delivery.selected = checkoutTestPickupContext(
+          owner: routeFixtureOwnerA,
+        );
+        final transport = Task054StorefrontRpcFixture(
+          Task054StorefrontState.empty,
+        );
+        final session = await openCustomerSessionRoute(
+          tester,
+          location: AppRoutes.homeLocation,
+          locale: const Locale('es', 'CL'),
+          overrides: [
+            backendReadinessRepositoryProvider.overrideWithValue(
+              const Task054ReadyRepository(),
+            ),
+            storefrontRpcInvokerProvider.overrideWithValue(transport.call),
+            customerNotificationRepositoryProvider.overrideWithValue(
+              fixture.inbox,
+            ),
+            customerNotificationCacheProvider.overrideWithValue(
+              fixture.notificationCache,
+            ),
+            customerCartRepositoryProvider.overrideWithValue(Remote([])),
+            guestCartStoreProvider.overrideWithValue(Guest()),
+            checkoutDraftStoreProvider.overrideWithValue(
+              MemoryCheckoutDraftStore(),
+            ),
+            deliveryContextRepositoryProvider.overrideWithValue(
+              fixture.delivery,
+            ),
+            deliveryContextCacheProvider.overrideWithValue(
+              fixture.deliveryCache,
+            ),
+          ],
+        );
+        await tester.pumpAndSettle();
+        final card = find.byKey(const ValueKey('home-store-context'));
+        final l10n = AppLocalizations.of(tester.element(card));
+        expect(find.text('Tienda Centro'), findsOneWidget);
+        fixture.delivery.state = Task054VisualState.loading;
+        session.auth.signIn(routeFixtureOwnerA);
+        await tester.pumpAndSettle();
+        expect(find.text('Tienda Centro'), findsOneWidget);
+        session.auth.signIn(routeFixtureOwnerB);
+        session.auth.signIn(routeFixtureOwnerA);
+        await tester.pumpAndSettle();
+        expect(find.text('Tienda Centro'), findsNothing);
+        expect(find.text('Casa · Santiago'), findsNothing);
+        expect(find.text(l10n.deliveryContextTitle), findsOneWidget);
+        fixture.delivery.pending.completeError(
+          const DeliveryContextRepositoryException(
+            DeliveryContextFailureKind.offline,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Casa · Santiago'), findsNothing);
+        expect(find.text(l10n.deliveryContextTitle), findsOneWidget);
+        await tester.tap(card);
+        await tester.pumpAndSettle();
+        expect(find.text(l10n.deliveryContextSelectionFailed), findsOneWidget);
+        fixture.delivery.state = Task054VisualState.loaded;
+        await tester.tap(find.text(l10n.deliveryContextRetry));
+        await tester.pumpAndSettle();
+        expect(find.text(l10n.deliveryContextCurrent), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
   for (final scenario in _Scenario.values) {
     if (restart != null && scenario != _Scenario.rispostaPersa) continue;

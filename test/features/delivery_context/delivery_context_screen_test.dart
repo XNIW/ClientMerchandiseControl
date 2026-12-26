@@ -27,6 +27,69 @@ import '../../support/commerce_surface_fixtures.dart';
 
 void registerDeliveryChoiceTests() {
   testWidgets(
+    'alla riapertura una destinazione in cache richiede conferma del servizio',
+    (tester) async {
+      final fixture = Task054VisualFixtures();
+      fixture.deliveryCache.value = checkoutTestPickupContext(
+        owner: testCustomerSubject,
+      );
+      final decision = Completer<DeliveryContextFailureKind>();
+      final delivery = _RecordedDelivery(fixture.delivery)
+        ..firstReadFailure = decision.future;
+      await _pumpAddressApp(
+        tester,
+        fixture,
+        overrides: [
+          deliveryContextRepositoryProvider.overrideWithValue(delivery),
+        ],
+      );
+      final context = tester.element(find.byType(DeliveryContextScreen));
+      final l10n = AppLocalizations.of(context);
+      final container = ProviderScope.containerOf(context);
+      void expectUnconfirmed() {
+        expect(find.text(l10n.deliveryContextCurrent), findsNothing);
+        expect(
+          container.read(cartDeliveryContextStateProvider).context,
+          isNull,
+        );
+        expect(
+          container.read(checkoutDeliveryContextStateProvider).context,
+          isNull,
+        );
+      }
+
+      expectUnconfirmed();
+      expect(delivery.readCalls, 1);
+      decision.complete(DeliveryContextFailureKind.offline);
+      await tester.pumpAndSettle();
+      expectUnconfirmed();
+      expect(find.text(l10n.deliveryContextSelectionFailed), findsOneWidget);
+      expect(
+        container.read(deliveryContextControllerProvider).failure,
+        DeliveryContextFailureKind.offline,
+      );
+      fixture.delivery.selected = await fixture.delivery.preview(
+        shopSlug: 'storefront-test',
+        mode: CustomerDeliveryMode.delivery,
+        addressId: testAddressId,
+      );
+      await tester.tap(find.text(l10n.deliveryContextRetry));
+      await tester.pumpAndSettle();
+      expect(delivery.readCalls, 2);
+      expect(find.text(l10n.deliveryContextCurrent), findsOneWidget);
+      expect(
+        container.read(cartDeliveryContextStateProvider).context?.addressId,
+        testAddressId,
+      );
+      expect(
+        container.read(checkoutDeliveryContextStateProvider).context?.addressId,
+        testAddressId,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'timeout selezione B dopo salvataggio non lascia ordinare con A',
     (tester) async {
       final fixture = Task054VisualFixtures();
@@ -659,12 +722,17 @@ class _RecordedDelivery implements DeliveryContextRepository {
   _RecordedDelivery(this.delegate);
   final Task054DeliveryRepository delegate;
   int readCalls = 0;
+  Future<DeliveryContextFailureKind>? firstReadFailure;
   int selectCalls = 0;
   final versions = <int>[];
   DeliveryContextFailureKind? selectFailure;
   @override
-  Future<CustomerDeliveryContext?> read({required String shopSlug}) {
+  Future<CustomerDeliveryContext?> read({required String shopSlug}) async {
     readCalls++;
+    final failure = firstReadFailure;
+    if (readCalls == 1 && failure != null) {
+      throw DeliveryContextRepositoryException(await failure);
+    }
     return delegate.read(shopSlug: shopSlug);
   }
 

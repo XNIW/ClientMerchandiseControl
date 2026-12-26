@@ -240,6 +240,108 @@ void main() {
     },
   );
 
+  test('riavvio offline dopo revoca e purge fallito non ripropone A', () async {
+    cache.failRemove = true;
+    repository.readFailure = const DeliveryContextRepositoryException(
+      DeliveryContextFailureKind.unauthorized,
+    );
+    await container.read(deliveryContextControllerProvider.notifier).refresh();
+    expect(cache.value?.addressId, checkoutTestAddress);
+    container.dispose();
+
+    final response = Completer<CustomerDeliveryContext?>();
+    final restarted = await start(
+      cache,
+      _Repository()..pendingRead = response.future,
+    );
+    final loading = restarted.read(deliveryContextControllerProvider);
+    response.completeError(
+      const DeliveryContextRepositoryException(
+        DeliveryContextFailureKind.offline,
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    final failed = restarted.read(deliveryContextControllerProvider);
+    expect(loading.context, isNull);
+    expect(failed.context, isNull);
+    expect(failed.failure, DeliveryContextFailureKind.offline);
+    expect(failed.isFromCache, isFalse);
+  });
+
+  for (final readBetween in [true, false]) {
+    test(
+      'A-B-A scarta cache e risposta tardiva, lettura intermedia=$readBetween',
+      () async {
+        final a = container.read(identity)!;
+        final b = AuthenticatedCustomer.fromUntrustedIdentity(
+          subjectId: '11000000-0000-4000-8000-000000000033',
+          email: null,
+          metadata: const {},
+        );
+        final store = _Cache()..failRemove = true;
+        final source = _Repository();
+        List<Override> overrides(AuthenticatedCustomer customer) => [
+          customerAccountIdentityProvider.overrideWithValue(customer),
+          deliveryContextShopSlugProvider.overrideWithValue('storefront-test'),
+          deliveryContextRepositoryProvider.overrideWithValue(source),
+          deliveryContextCacheProvider.overrideWithValue(store),
+        ];
+        final scope = ProviderContainer(overrides: overrides(a));
+        addTearDown(scope.dispose);
+        scope.listen(deliveryContextControllerProvider, (_, _) {});
+        await Future<void>.delayed(Duration.zero);
+        expect(store.writes, 1);
+        final old = Completer<CustomerDeliveryContext?>();
+        source.pendingRead = old.future;
+        final controller = scope.read(
+          deliveryContextControllerProvider.notifier,
+        );
+        final refresh = controller.refresh();
+        await Future<void>.delayed(Duration.zero);
+        source.readFailure = const DeliveryContextRepositoryException(
+          DeliveryContextFailureKind.unauthorized,
+        );
+        await controller.refresh();
+        expect(scope.read(deliveryContextControllerProvider).context, isNull);
+        expect(store.value?.addressId, checkoutTestAddress);
+        final next = Completer<CustomerDeliveryContext?>();
+        source.readFailure = null;
+        source.pendingRead = next.future;
+        final observed = <CustomerDeliveryContext>[];
+        scope.listen(deliveryContextControllerProvider, (_, value) {
+          if (value.context case final context?) observed.add(context);
+        });
+        scope.updateOverrides(overrides(b));
+        if (readBetween) scope.read(deliveryContextControllerProvider);
+        scope.updateOverrides(overrides(a));
+        scope.read(deliveryContextControllerProvider);
+        await Future<void>.delayed(Duration.zero);
+        old.complete(checkoutTestDeliveryContext());
+        await refresh;
+        expect(
+          scope.read(deliveryContextControllerProvider).status,
+          DeliveryContextViewStatus.loading,
+        );
+        next.completeError(
+          const DeliveryContextRepositoryException(
+            DeliveryContextFailureKind.timeout,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(observed, isEmpty);
+        expect(store.writes, 1);
+        expect(
+          scope.read(deliveryContextControllerProvider).failure,
+          DeliveryContextFailureKind.timeout,
+        );
+        source.pendingRead = Future.value(checkoutTestPickupContext());
+        await controller.refresh();
+        expect(observed.single.pickupPointId, checkoutTestPoint);
+        expect(store.writes, 2);
+      },
+    );
+  }
+
   test('cache di altro owner non viene proposta in modalità offline', () async {
     final store = _Cache()
       ..value = checkoutTestPickupContext(

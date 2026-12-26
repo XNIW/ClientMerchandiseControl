@@ -48,12 +48,8 @@ class HomeScreen extends ConsumerWidget {
     final orderState = ref.watch(customerOrderControllerProvider);
     final primaryActiveOrder = selectPrimaryActiveOrder(orderState.orders);
     final selectedAddressId = deliveryContextState.context?.addressId;
-    final defaultAddress = accountState.snapshot?.addresses
-        .where(
-          (address) => selectedAddressId == null
-              ? address.isDefault
-              : address.id == selectedAddressId,
-        )
+    final selectedAddress = accountState.snapshot?.addresses
+        .where((address) => address.id == selectedAddressId)
         .firstOrNull;
     final compactHeight =
         MediaQuery.sizeOf(context).height < 480 ||
@@ -106,8 +102,8 @@ class HomeScreen extends ConsumerWidget {
             const SizedBox(height: AppSpacing.xl),
           ],
           _StoreContextCard(
-            address: defaultAddress,
-            contextValue: deliveryContextState.context,
+            address: selectedAddress,
+            delivery: deliveryContextState,
             fulfillment: homeState.data?.settings.fulfillment,
           ),
           const SizedBox(height: AppSpacing.md),
@@ -370,12 +366,12 @@ class HomeScreen extends ConsumerWidget {
 class _StoreContextCard extends StatelessWidget {
   const _StoreContextCard({
     required this.address,
-    required this.contextValue,
+    required this.delivery,
     required this.fulfillment,
   });
 
   final CustomerAddress? address;
-  final CustomerDeliveryContext? contextValue;
+  final DeliveryContextState delivery;
   final StorefrontFulfillment? fulfillment;
 
   @override
@@ -385,11 +381,14 @@ class _StoreContextCard extends StatelessWidget {
       if (fulfillment?.pickup == true) l10n.checkoutModePickup,
       if (fulfillment?.delivery == true) l10n.checkoutModeDelivery,
     ];
+    final contextValue = delivery.context;
     final pickup = contextValue?.mode == CustomerDeliveryMode.pickup;
     final title = pickup
         ? l10n.deliveryContextPickup
         : l10n.homeDeliveryDestination;
-    final subtitle = pickup
+    final subtitle = delivery.authenticated && contextValue == null
+        ? l10n.deliveryContextTitle
+        : pickup
         ? (contextValue?.pickupPointName ?? l10n.homeStoreContextFallback)
         : address == null
         ? (modes.isEmpty ? l10n.homeStoreContextFallback : modes.join(' · '))
@@ -397,7 +396,9 @@ class _StoreContextCard extends StatelessWidget {
     final fee = contextValue?.estimatedFeeClp;
     final start = contextValue?.earliestSlotStartsAt;
     final end = contextValue?.earliestSlotEndsAt;
-    final detail = start == null || end == null
+    final detail = delivery.isFromCache
+        ? l10n.deliveryContextOffline
+        : start == null || end == null
         ? fee == null
               ? null
               : l10n.deliveryContextEstimatedFee(
@@ -444,7 +445,7 @@ class _StoreContextCard extends StatelessWidget {
                   if (detail != null)
                     Text(
                       detail,
-                      maxLines: 2,
+                      maxLines: delivery.isFromCache ? null : 2,
                       overflow: TextOverflow.ellipsis,
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
@@ -458,7 +459,7 @@ class _StoreContextCard extends StatelessWidget {
     );
     return Semantics(
       button: true,
-      label: '$title, $subtitle',
+      label: [title, subtitle, ?detail].join(', '),
       child: InkWell(
         key: const ValueKey('home-store-context'),
         borderRadius: BorderRadius.circular(AppRadii.card),

@@ -2,6 +2,9 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/config/app_config.dart';
+import '../../auth/application/auth_controller.dart';
+import '../../auth/domain/auth_state.dart';
 import '../domain/delivery_context_models.dart';
 import '../domain/delivery_context_repository.dart';
 import 'delivery_context_providers.dart';
@@ -56,7 +59,6 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
   ({CustomerDeliveryMode mode, String? addressId, String? pickupPointId})?
   _pendingSelection;
   int? _pendingVersion;
-  var _initialized = false;
   var _generation = 0;
   var _disposed = false;
 
@@ -65,11 +67,31 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
     _disposed = false;
     ref.onDispose(() {
       _disposed = true;
+      _generation++;
     });
-    final owner = ref.watch(deliveryContextIdentityProvider)?.subjectId;
+    final owner = ref.watch(
+      deliveryContextIdentityProvider.select((identity) => identity?.subjectId),
+    );
     final shopSlug = ref.watch(deliveryContextShopSlugProvider);
-    if (_initialized && _owner == owner && _shopSlug == shopSlug) return state;
-    _initialized = true;
+    // I provider derivati possono vedere soltanto A dopo A → B → A fra
+    // due frame. Invalida subito anche le risposte ancora in volo.
+    if (ref.exists(authControllerProvider)) {
+      ref.listen(
+        authControllerProvider.select(
+          (auth) => switch (auth) {
+            AuthAuthenticated(:final customer) => customer.subjectId,
+            _ => null,
+          },
+        ),
+        (_, _) => ref.invalidateSelf(),
+      );
+    }
+    if (ref.exists(appConfigProvider)) {
+      ref.listen(
+        appConfigProvider.select((config) => config.storefrontShopSlug),
+        (_, _) => ref.invalidateSelf(),
+      );
+    }
     _owner = owner;
     _shopSlug = shopSlug;
     _pendingSelection = null;
@@ -126,17 +148,6 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
       value.shopSlug == _shopSlug &&
       (value.ownerUserId == null || value.ownerUserId == _owner);
 
-  Future<CustomerDeliveryContext?> _readCache(String owner, String shop) async {
-    try {
-      return await ref
-          .read(deliveryContextCacheProvider)
-          .read(ownerSubjectId: owner, shopSlug: shop);
-    } on Object {
-      // La cache locale è facoltativa. Resta disponibile la lettura remota.
-      return null;
-    }
-  }
-
   Future<bool> _clearCache(
     String owner,
     String shop, {
@@ -174,26 +185,14 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
   Future<void> _load(int generation) async {
     final owner = _owner;
     final shopSlug = _shopSlug;
-    if (owner == null || shopSlug == null || _disposed) return;
+    if (owner == null ||
+        shopSlug == null ||
+        !_current(owner, shopSlug, generation)) {
+      return;
+    }
     try {
-      // Si recupera il disco solo all'apertura dello scope. I refresh offline
-      // mantengono il valore in memoria ancora valido, senza reintrodurre
-      // quello revocato se lo storage non ne ha permesso la cancellazione.
-      final initialLoad =
-          state.status == DeliveryContextViewStatus.loading &&
-          state.context == null &&
-          _pendingSelection == null;
-      final cached = initialLoad ? await _readCache(owner, shopSlug) : null;
-      if (!_current(owner, shopSlug, generation)) return;
-      if (cached != null && _matchesScope(cached)) {
-        state = DeliveryContextState(
-          status: DeliveryContextViewStatus.loading,
-          authenticated: true,
-          context: cached,
-          isFromCache: true,
-          isMutating: state.isMutating,
-        );
-      }
+      // Una revoca può non essere riuscita a eliminare il dato su disco.
+      // Solo un contesto confermato in questa sessione è riusabile offline.
       final remote = await ref
           .read(deliveryContextRepositoryProvider)
           .read(shopSlug: shopSlug);

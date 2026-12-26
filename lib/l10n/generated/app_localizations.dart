@@ -3817,6 +3817,18 @@ abstract class AppLocalizations {
   /// **'Ningún artículo de este pedido está disponible para una nueva solicitud de asistencia.'**
   String get afterSalesNoEligibleItems;
 
+  /// No description provided for @deliveryContextSelectionFailed.
+  ///
+  /// In es, this message translates to:
+  /// **'No pudimos confirmar la selección. Vuelve a elegir la entrega o el retiro antes de continuar.'**
+  String get deliveryContextSelectionFailed;
+
+  /// No description provided for @deliveryContextPickupLoadFailed.
+  ///
+  /// In es, this message translates to:
+  /// **'No pudimos cargar los puntos de retiro.'**
+  String get deliveryContextPickupLoadFailed;
+
   /// No description provided for @checkoutCheckOrder.
   ///
   /// In es, this message translates to:

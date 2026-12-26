@@ -1,4 +1,3 @@
-import 'google_address_map.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -7,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/design_system/tokens/app_radii.dart';
 import '../../../app/design_system/tokens/app_sizes.dart';
 import '../../../app/design_system/tokens/app_spacing.dart';
+import '../../../app/design_system/widgets/storefront_status_banner.dart';
 import '../../../core/formatting/clp_currency_formatter.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../account/application/customer_account_controller.dart';
@@ -19,6 +19,21 @@ import '../application/delivery_context_controller.dart';
 import '../application/delivery_context_providers.dart';
 import '../domain/delivery_address_ports.dart';
 import '../domain/delivery_context_models.dart';
+import 'google_address_map.dart';
+
+final _pickupOptionsProvider =
+    FutureProvider.autoDispose<StorefrontFulfillmentOptions?>((ref) {
+      ref.watch(
+        deliveryContextIdentityProvider.select(
+          (identity) => identity?.subjectId,
+        ),
+      );
+      final shopSlug = ref.watch(deliveryContextShopSlugProvider);
+      if (shopSlug == null) return null;
+      return ref
+          .watch(checkoutRepositoryProvider)
+          .loadOptions(shopSlug: shopSlug);
+    });
 
 class DeliveryContextScreen extends ConsumerStatefulWidget {
   const DeliveryContextScreen({super.key});
@@ -32,7 +47,7 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
   final _guestCommune = TextEditingController();
   final _search = TextEditingController();
   Timer? _searchDebounce;
-  Future<StorefrontFulfillmentOptions>? _options;
+  final _scrollController = ScrollController();
   List<AddressSearchSuggestion> _suggestions = const [];
   bool _searching = false;
   int _scopeGeneration = 0;
@@ -42,29 +57,14 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
   CustomerDeliveryMode _mode = CustomerDeliveryMode.delivery;
 
   @override
-  void initState() {
-    super.initState();
-    scheduleMicrotask(_loadOptions);
-  }
-
-  @override
   void dispose() {
     _scopeGeneration++;
     _searchGeneration++;
     _searchDebounce?.cancel();
+    _scrollController.dispose();
     _guestCommune.dispose();
     _search.dispose();
     super.dispose();
-  }
-
-  void _loadOptions() {
-    final shopSlug = ref.read(deliveryContextShopSlugProvider);
-    if (shopSlug == null || !mounted) return;
-    setState(() {
-      _options = ref
-          .read(checkoutRepositoryProvider)
-          .loadOptions(shopSlug: shopSlug);
-    });
   }
 
   @override
@@ -76,13 +76,18 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
     ref.listen(deliveryContextIdentityProvider, (previous, next) {
       if (previous?.subjectId != next?.subjectId) {
         _resetScope();
-        _loadOptions();
       }
     });
     ref.listen(deliveryContextShopSlugProvider, (previous, next) {
       if (previous != next) {
         _resetScope();
-        _loadOptions();
+      }
+    });
+    ref.listen(deliveryContextControllerProvider, (previous, next) {
+      if (previous?.isMutating == true &&
+          next.status == DeliveryContextViewStatus.failure &&
+          _scrollController.hasClients) {
+        _scrollController.jumpTo(0);
       }
     });
     if (!identical(selected, _displayedContext)) {
@@ -94,6 +99,7 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
       body: SafeArea(
         top: false,
         child: ListView(
+          controller: _scrollController,
           padding: const EdgeInsets.all(AppSpacing.lg),
           children: [
             SegmentedButton<CustomerDeliveryMode>(
@@ -126,6 +132,21 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
                 onAction: ref
                     .read(deliveryContextControllerProvider.notifier)
                     .refresh,
+              ),
+            ] else if (state.status == DeliveryContextViewStatus.failure &&
+                state.failure != null) ...[
+              const SizedBox(height: AppSpacing.md),
+              StorefrontStatusBanner(
+                message: l10n.deliveryContextSelectionFailed,
+                icon: Icons.error_outline,
+                actionLabel: state.authenticated
+                    ? l10n.deliveryContextRetry
+                    : null,
+                onAction: state.authenticated
+                    ? ref
+                          .read(deliveryContextControllerProvider.notifier)
+                          .refresh
+                    : null,
               ),
             ],
             if (selected != null) ...[
@@ -314,74 +335,85 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
 
   Widget _pickupSection(DeliveryContextState state) {
     final l10n = AppLocalizations.of(context);
-    final options = _options;
-    if (options == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    return FutureBuilder<StorefrontFulfillmentOptions>(
-      future: options,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        final points = snapshot.data?.pickupPoints ?? const [];
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              l10n.deliveryContextPickupPoints,
-              style: Theme.of(context).textTheme.titleMedium,
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            if (points.isEmpty)
-              Text(l10n.deliveryContextTemporarilyUnavailable)
-            else
-              ...points.map((point) {
-                final select = FilledButton.tonal(
-                  onPressed: state.isMutating
-                      ? null
-                      : () => ref
-                            .read(deliveryContextControllerProvider.notifier)
-                            .selectPickup(pickupPointId: point.id),
-                  child: Text(
-                    state.context?.pickupPointId == point.id
-                        ? l10n.deliveryContextSelected
-                        : l10n.deliveryContextSelect,
-                  ),
-                );
-                final largeText =
-                    MediaQuery.textScalerOf(context).scale(14) >= 21;
-                final details = ListTile(
-                  minVerticalPadding: AppSpacing.sm,
-                  leading: const Icon(Icons.storefront_outlined),
-                  title: Text(point.name),
-                  subtitle: Text(
-                    '${point.addressLine1}\n${point.commune}, ${point.region}',
-                  ),
-                  isThreeLine: true,
-                  trailing: largeText
-                      ? null
-                      : SizedBox(width: 116, child: select),
-                );
-                return Card(
-                  child: largeText
-                      ? Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            details,
-                            Padding(
-                              padding: const EdgeInsets.all(AppSpacing.md),
-                              child: select,
-                            ),
-                          ],
-                        )
-                      : details,
-                );
-              }),
-          ],
-        );
-      },
+    Widget failure() => StorefrontStatusBanner(
+      message: l10n.deliveryContextPickupLoadFailed,
+      icon: Icons.cloud_off_outlined,
+      actionLabel: l10n.deliveryContextRetry,
+      onAction: () => ref.invalidate(_pickupOptionsProvider),
     );
+    return ref
+        .watch(_pickupOptionsProvider)
+        .when(
+          skipLoadingOnRefresh: false,
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (_, _) => failure(),
+          data: (options) {
+            if (options == null ||
+                options.status != FulfillmentOptionsStatus.ok) {
+              return failure();
+            }
+            final points = options.isEnabled(CheckoutFulfillmentMode.pickup)
+                ? options.pickupPoints
+                : const <CheckoutPickupPoint>[];
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  l10n.deliveryContextPickupPoints,
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                if (points.isEmpty)
+                  Text(l10n.deliveryContextTemporarilyUnavailable)
+                else
+                  ...points.map((point) {
+                    final select = FilledButton.tonal(
+                      onPressed: state.isMutating
+                          ? null
+                          : () => ref
+                                .read(
+                                  deliveryContextControllerProvider.notifier,
+                                )
+                                .selectPickup(pickupPointId: point.id),
+                      child: Text(
+                        state.context?.pickupPointId == point.id
+                            ? l10n.deliveryContextSelected
+                            : l10n.deliveryContextSelect,
+                      ),
+                    );
+                    final largeText =
+                        MediaQuery.textScalerOf(context).scale(14) >= 21;
+                    final details = ListTile(
+                      minVerticalPadding: AppSpacing.sm,
+                      leading: const Icon(Icons.storefront_outlined),
+                      title: Text(point.name),
+                      subtitle: Text(
+                        '${point.addressLine1}\n${point.commune}, ${point.region}',
+                      ),
+                      isThreeLine: true,
+                      trailing: largeText
+                          ? null
+                          : SizedBox(width: 116, child: select),
+                    );
+                    return Card(
+                      child: largeText
+                          ? Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                details,
+                                Padding(
+                                  padding: const EdgeInsets.all(AppSpacing.md),
+                                  child: select,
+                                ),
+                              ],
+                            )
+                          : details,
+                    );
+                  }),
+              ],
+            );
+          },
+        );
   }
 
   Future<void> _useCurrentLocation() async {
@@ -475,7 +507,6 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
       _resolvingAddress = false;
       _displayedContext = null;
       _mode = CustomerDeliveryMode.delivery;
-      _options = null;
     });
   }
 

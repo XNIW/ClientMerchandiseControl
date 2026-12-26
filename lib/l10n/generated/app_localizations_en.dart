@@ -2145,6 +2145,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'No items in this order are eligible for a new support request.';
 
   @override
+  String get deliveryContextSelectionFailed =>
+      'We couldn’t confirm your selection. Choose delivery or pickup again before continuing.';
+
+  @override
+  String get deliveryContextPickupLoadFailed =>
+      'We couldn’t load the pickup locations.';
+
+  @override
   String get checkoutCheckOrder => 'Check my order';
 
   @override

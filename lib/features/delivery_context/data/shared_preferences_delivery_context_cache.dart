@@ -68,7 +68,7 @@ final class SharedPreferencesDeliveryContextCache
     required CustomerDeliveryContext context,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final saved = await prefs.setString(
       _key(ownerSubjectId, context.shopSlug),
       jsonEncode({
         'ownerSubjectId': ownerSubjectId,
@@ -88,6 +88,7 @@ final class SharedPreferencesDeliveryContextCache
         'serverTime': context.serverTime.toIso8601String(),
       }),
     );
+    if (!saved) throw StateError('delivery_context_cache_write_failed');
   }
 
   @override
@@ -96,7 +97,10 @@ final class SharedPreferencesDeliveryContextCache
     required String shopSlug,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove(_key(ownerSubjectId, shopSlug));
+    // SharedPreferences aggiorna la copia in memoria prima dell'esito della
+    // piattaforma. La sola rilettura della chiave non basta per confermarlo.
+    final removed = await prefs.remove(_key(ownerSubjectId, shopSlug));
+    if (!removed) throw StateError('delivery_context_cache_remove_failed');
   }
 
   static String _key(String ownerSubjectId, String shopSlug) =>

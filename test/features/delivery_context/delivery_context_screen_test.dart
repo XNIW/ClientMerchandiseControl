@@ -5,7 +5,11 @@ import 'package:client_merchandise_control/features/account/application/customer
 import 'package:client_merchandise_control/features/account/domain/customer_account_failure.dart';
 import 'package:client_merchandise_control/features/account/domain/customer_account_models.dart';
 import 'package:client_merchandise_control/features/auth/domain/authenticated_customer.dart';
+import 'package:client_merchandise_control/features/cart/application/cart_providers.dart';
+import 'package:client_merchandise_control/features/cart/application/cart_state.dart';
+import 'package:client_merchandise_control/features/checkout/application/checkout_controller.dart';
 import 'package:client_merchandise_control/features/checkout/application/checkout_providers.dart';
+import 'package:client_merchandise_control/features/checkout/domain/checkout_failure.dart';
 import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_controller.dart';
 import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_providers.dart';
 import 'package:client_merchandise_control/features/delivery_context/domain/delivery_address_ports.dart';
@@ -22,6 +26,142 @@ import '../account/customer_account_test_support.dart';
 import '../../support/commerce_surface_fixtures.dart';
 
 void main() {
+  testWidgets(
+    'timeout selezione B dopo salvataggio non lascia ordinare con A',
+    (tester) async {
+      final fixture = Task054VisualFixtures();
+      final delivery = _RecordedDelivery(fixture.delivery);
+      await _pumpAddressApp(
+        tester,
+        fixture,
+        overrides: [
+          deliveryContextRepositoryProvider.overrideWithValue(delivery),
+          checkoutCartStateProvider.overrideWithValue(
+            CartState(
+              status: CartViewStatus.ready,
+              isAuthenticated: true,
+              snapshot: checkoutTestCart(),
+            ),
+          ),
+          checkoutDraftStoreProvider.overrideWithValue(
+            MemoryCheckoutDraftStore(),
+          ),
+          checkoutClockProvider.overrideWithValue(() => checkoutTestNow),
+        ],
+      );
+      final context = tester.element(find.byType(DeliveryContextScreen));
+      final l10n = AppLocalizations.of(context);
+      final container = ProviderScope.containerOf(context);
+      Future<void> tap(Finder finder) async {
+        await Scrollable.ensureVisible(tester.element(finder), alignment: 0.5);
+        await tester.pumpAndSettle();
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text(l10n.deliveryContextSelect));
+      expect(
+        container.read(cartDeliveryContextStateProvider).context?.addressId,
+        testAddressId,
+      );
+      final checkout = container.listen(
+        checkoutControllerProvider,
+        (_, _) {},
+        fireImmediately: true,
+      );
+      addTearDown(checkout.close);
+      await tester.pumpAndSettle();
+      expect(
+        container.read(checkoutControllerProvider).hasValidDeliveryContext,
+        isTrue,
+      );
+      final controller = container.read(checkoutControllerProvider.notifier);
+      await controller.selectSlot(checkoutTestDeliverySlot);
+      expect(checkout.read().selectedSlot?.id, checkoutTestDeliverySlot);
+      delivery.selectFailure = DeliveryContextFailureKind.timeout;
+      await _openDeliveryAddress(tester, 'create');
+      await _fillDeliveryDraft(tester, 'create');
+      await tester.tap(find.byKey(const ValueKey('customer-address-submit')));
+      await tester.pumpAndSettle();
+      expect(fixture.account.addressCreates, hasLength(1));
+      expect(fixture.delivery.selected?.addressId, testAddressId);
+      expect(container.read(cartDeliveryContextStateProvider).context, isNull);
+      expect(
+        container.read(checkoutControllerProvider).hasValidDeliveryContext,
+        isFalse,
+      );
+      expect(find.text(l10n.deliveryContextSelectionFailed), findsOneWidget);
+      expect(find.text(l10n.deliveryContextSelected), findsNothing);
+      final reads = delivery.readCalls;
+      await tap(find.text(l10n.deliveryContextRetry));
+      expect(delivery.readCalls, reads + 1);
+      expect(delivery.selectCalls, 2);
+      expect(container.read(cartDeliveryContextStateProvider).context, isNull);
+      expect(
+        container.read(checkoutControllerProvider).selectedAddress,
+        isNull,
+      );
+      expect(find.text(l10n.deliveryContextSelectionFailed), findsOneWidget);
+      expect(checkout.read().selectedSlot, isNull);
+      await controller.createQuote();
+      await controller.confirmQuote();
+      await controller.createOrder();
+      expect(fixture.checkout.createRequests, isEmpty);
+      expect(fixture.checkout.confirmRequests, isEmpty);
+      expect(fixture.checkout.orderRequests, isEmpty);
+      delivery.selectFailure = null;
+      await tap(find.text(l10n.deliveryContextSelect).last);
+      final created = fixture.account.addresses.last;
+      expect(created.id, isNot(testAddressId));
+      expect(
+        container.read(cartDeliveryContextStateProvider).context?.addressId,
+        created.id,
+      );
+      expect(
+        container.read(checkoutControllerProvider).selectedAddress?.id,
+        created.id,
+      );
+      expect(find.text(l10n.deliveryContextSelectionFailed), findsNothing);
+      expect(fixture.account.addressCreates, hasLength(1));
+      expect(delivery.versions, [0, 1, 1]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'punti ritiro offline sono riprovabili e non bloccano la consegna',
+    (tester) async {
+      final fixture = Task054VisualFixtures();
+      fixture.checkout.optionsError = const CheckoutRepositoryException(
+        CheckoutFailureKind.offline,
+      );
+      await _pumpAddressApp(tester, fixture);
+      final context = tester.element(find.byType(DeliveryContextScreen));
+      final l10n = AppLocalizations.of(context);
+      expect(fixture.checkout.loadOptionsCalls, 0);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.text(l10n.deliveryContextPickup));
+      await tester.pumpAndSettle();
+      expect(fixture.checkout.loadOptionsCalls, 1);
+      expect(find.text(l10n.deliveryContextPickupLoadFailed), findsOneWidget);
+      expect(
+        find.text(l10n.deliveryContextTemporarilyUnavailable),
+        findsNothing,
+      );
+      fixture.checkout.optionsError = null;
+      await tester.tap(find.text(l10n.deliveryContextRetry));
+      await tester.pumpAndSettle();
+      expect(fixture.checkout.loadOptionsCalls, 2);
+      expect(find.text(l10n.deliveryContextPickupLoadFailed), findsNothing);
+      expect(find.text('Tienda Centro'), findsOneWidget);
+      await tester.tap(find.text(l10n.deliveryContextSelect));
+      await tester.pumpAndSettle();
+      expect(fixture.delivery.selected?.pickupPointId, checkoutTestPoint);
+      expect(fixture.checkout.loadOptionsCalls, 2);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final entrypoint in ['create', 'edit', 'resolved']) {
     testWidgets(
       'delivery $entrypoint conserva bozza dopo errore e salva prima di chiudere',
@@ -205,7 +345,8 @@ void main() {
     'delivery create ACK con select fallita non riapre il retry della create',
     (tester) async {
       final fixture = Task054VisualFixtures();
-      final delivery = _RecordedDelivery(fixture.delivery)..failSelect = true;
+      final delivery = _RecordedDelivery(fixture.delivery)
+        ..selectFailure = DeliveryContextFailureKind.unavailable;
       await _pumpAddressApp(
         tester,
         fixture,
@@ -231,6 +372,14 @@ void main() {
         DeliveryContextFailureKind.unavailable,
       );
       expect(fixture.delivery.selected, isNull);
+      expect(
+        find.text(
+          AppLocalizations.of(
+            tester.element(find.byType(DeliveryContextScreen)),
+          ).deliveryContextSelectionFailed,
+        ),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     },
   );
@@ -507,7 +656,8 @@ class _RecordedDelivery implements DeliveryContextRepository {
   final Task054DeliveryRepository delegate;
   int readCalls = 0;
   int selectCalls = 0;
-  bool failSelect = false;
+  final versions = <int>[];
+  DeliveryContextFailureKind? selectFailure;
   @override
   Future<CustomerDeliveryContext?> read({required String shopSlug}) {
     readCalls++;
@@ -537,10 +687,9 @@ class _RecordedDelivery implements DeliveryContextRepository {
     String? pickupPointId,
   }) async {
     selectCalls++;
-    if (failSelect) {
-      throw const DeliveryContextRepositoryException(
-        DeliveryContextFailureKind.unavailable,
-      );
+    versions.add(expectedVersion);
+    if (selectFailure case final failure?) {
+      throw DeliveryContextRepositoryException(failure);
     }
     return delegate.select(
       shopSlug: shopSlug,

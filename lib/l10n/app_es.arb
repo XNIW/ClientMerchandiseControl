@@ -959,6 +959,8 @@
   "reviewsEligibleEmpty": "No tienes productos pendientes de reseñar.",
   "reviewsMineEmpty": "Aún no has enviado reseñas.",
   "afterSalesNoEligibleItems": "Ningún artículo de este pedido está disponible para una nueva solicitud de asistencia.",
+  "deliveryContextSelectionFailed": "No pudimos confirmar la selección. Vuelve a elegir la entrega o el retiro antes de continuar.",
+  "deliveryContextPickupLoadFailed": "No pudimos cargar los puntos de retiro.",
   "checkoutCheckOrder": "Verificar mi pedido",
   "checkoutOrderUncertain": "No sabemos si la tienda recibió tu pedido. Verifica el resultado antes de hacer otro.",
   "checkoutViewReceipt": "Ver pedido confirmado",

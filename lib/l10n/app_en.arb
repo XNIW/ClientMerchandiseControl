@@ -631,6 +631,8 @@
   "reviewsEligibleEmpty": "You have no products waiting for a review.",
   "reviewsMineEmpty": "You haven’t submitted any reviews yet.",
   "afterSalesNoEligibleItems": "No items in this order are eligible for a new support request.",
+  "deliveryContextSelectionFailed": "We couldn’t confirm your selection. Choose delivery or pickup again before continuing.",
+  "deliveryContextPickupLoadFailed": "We couldn’t load the pickup locations.",
   "checkoutCheckOrder": "Check my order",
   "checkoutOrderUncertain": "We don’t know whether the store received your order. Check the result before placing another one.",
   "checkoutViewReceipt": "View confirmed order",

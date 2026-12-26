@@ -53,6 +53,9 @@ final deliveryContextControllerProvider =
 class DeliveryContextController extends Notifier<DeliveryContextState> {
   String? _owner;
   String? _shopSlug;
+  ({CustomerDeliveryMode mode, String? addressId, String? pickupPointId})?
+  _pendingSelection;
+  int? _pendingVersion;
   var _initialized = false;
   var _generation = 0;
   var _disposed = false;
@@ -69,6 +72,8 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
     _initialized = true;
     _owner = owner;
     _shopSlug = shopSlug;
+    _pendingSelection = null;
+    _pendingVersion = null;
     final generation = ++_generation;
     final authenticated = owner != null;
     if (!authenticated || shopSlug == null) {
@@ -117,16 +122,70 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
   Future<bool> selectPickup({required String pickupPointId}) =>
       _select(mode: CustomerDeliveryMode.pickup, pickupPointId: pickupPointId);
 
+  bool _matchesScope(CustomerDeliveryContext value) =>
+      value.shopSlug == _shopSlug &&
+      (value.ownerUserId == null || value.ownerUserId == _owner);
+
+  Future<CustomerDeliveryContext?> _readCache(String owner, String shop) async {
+    try {
+      return await ref
+          .read(deliveryContextCacheProvider)
+          .read(ownerSubjectId: owner, shopSlug: shop);
+    } on Object {
+      // La cache locale è facoltativa. Resta disponibile la lettura remota.
+      return null;
+    }
+  }
+
+  Future<bool> _clearCache(
+    String owner,
+    String shop, {
+    bool verify = false,
+  }) async {
+    final cache = ref.read(deliveryContextCacheProvider);
+    try {
+      await cache.remove(ownerSubjectId: owner, shopSlug: shop);
+      if (!verify) return true;
+      return await cache.read(ownerSubjectId: owner, shopSlug: shop) == null;
+    } on Object {
+      // Un errore in lettura non conferma la rimozione prima della select.
+      return false;
+    }
+  }
+
+  Future<void> _cacheConfirmed(
+    String owner,
+    CustomerDeliveryContext value,
+    int generation,
+  ) async {
+    try {
+      await ref
+          .read(deliveryContextCacheProvider)
+          .write(ownerSubjectId: owner, context: value);
+    } on Object {
+      // Il server ha già confermato il valore. Non ripetere la mutazione o
+      // lasciare la schermata occupata se non si riesce a salvarlo in locale.
+      if (_current(owner, value.shopSlug, generation)) {
+        await _clearCache(owner, value.shopSlug);
+      }
+    }
+  }
+
   Future<void> _load(int generation) async {
     final owner = _owner;
     final shopSlug = _shopSlug;
     if (owner == null || shopSlug == null || _disposed) return;
     try {
-      final cached = await ref
-          .read(deliveryContextCacheProvider)
-          .read(ownerSubjectId: owner, shopSlug: shopSlug);
+      // Si recupera il disco solo all'apertura dello scope. I refresh offline
+      // mantengono il valore in memoria ancora valido, senza reintrodurre
+      // quello revocato se lo storage non ne ha permesso la cancellazione.
+      final initialLoad =
+          state.status == DeliveryContextViewStatus.loading &&
+          state.context == null &&
+          _pendingSelection == null;
+      final cached = initialLoad ? await _readCache(owner, shopSlug) : null;
       if (!_current(owner, shopSlug, generation)) return;
-      if (cached != null) {
+      if (cached != null && _matchesScope(cached)) {
         state = DeliveryContextState(
           status: DeliveryContextViewStatus.loading,
           authenticated: true,
@@ -139,16 +198,25 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
           .read(deliveryContextRepositoryProvider)
           .read(shopSlug: shopSlug);
       if (!_current(owner, shopSlug, generation)) return;
+      if (remote != null && !_matchesScope(remote)) {
+        throw const DeliveryContextRepositoryException(
+          DeliveryContextFailureKind.unauthorized,
+        );
+      }
+      if (_pendingSelection != null && !_matchesSelection(remote)) {
+        _pendingVersion = remote?.version ?? 0;
+        throw const DeliveryContextRepositoryException(
+          DeliveryContextFailureKind.conflict,
+        );
+      }
       if (remote == null) {
-        await ref
-            .read(deliveryContextCacheProvider)
-            .remove(ownerSubjectId: owner, shopSlug: shopSlug);
+        await _clearCache(owner, shopSlug);
       } else {
-        await ref
-            .read(deliveryContextCacheProvider)
-            .write(ownerSubjectId: owner, context: remote);
+        await _cacheConfirmed(owner, remote, generation);
       }
       if (!_current(owner, shopSlug, generation)) return;
+      _pendingSelection = null;
+      _pendingVersion = null;
       state = DeliveryContextState(
         status: DeliveryContextViewStatus.ready,
         authenticated: true,
@@ -172,15 +240,7 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
         isFromCache: cached != null,
         isMutating: mayUseCache && state.isMutating,
       );
-      if (!mayUseCache) {
-        try {
-          await ref
-              .read(deliveryContextCacheProvider)
-              .remove(ownerSubjectId: owner, shopSlug: shopSlug);
-        } on Object {
-          // L'errore storage non ripubblica il contesto rifiutato dal server.
-        }
-      }
+      if (!mayUseCache) await _clearCache(owner, shopSlug);
     }
   }
 
@@ -194,7 +254,11 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
     final owner = _owner;
     if (_disposed || shopSlug == null || state.isMutating) return null;
     final generation = _generation;
-    state = state.copyWith(isMutating: true, clearFailure: true);
+    state = state.copyWith(
+      isMutating: true,
+      clearFailure: true,
+      clearContext: owner == null,
+    );
     try {
       final result = await ref
           .read(deliveryContextRepositoryProvider)
@@ -239,8 +303,33 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
       return preview != null;
     }
     final generation = ++_generation;
-    state = state.copyWith(isMutating: true, clearFailure: true);
+    // Prima di inviare B, ritira A anche dai provider di carrello e checkout.
+    // Mantieni la versione per la concorrenza ottimistica di un nuovo tap.
+    final expectedVersion = state.context?.version ?? _pendingVersion ?? 0;
+    _pendingVersion = expectedVersion;
+    _pendingSelection = (
+      mode: mode,
+      addressId: addressId,
+      pickupPointId: pickupPointId,
+    );
+    final changingDestination = !_matchesSelection(state.context);
+    state = const DeliveryContextState(
+      status: DeliveryContextViewStatus.loading,
+      authenticated: true,
+      isMutating: true,
+    );
     try {
+      if (changingDestination) {
+        // Se il processo si chiude mentre il server applica B, un riavvio
+        // offline non deve poter riproporre A come destinazione confermata.
+        final removed = await _clearCache(owner, shopSlug, verify: true);
+        if (!_current(owner, shopSlug, generation)) return false;
+        if (!removed) {
+          throw const DeliveryContextRepositoryException(
+            DeliveryContextFailureKind.unavailable,
+          );
+        }
+      }
       final selected = await ref
           .read(deliveryContextRepositoryProvider)
           .select(
@@ -248,13 +337,18 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
             mode: mode,
             addressId: addressId,
             pickupPointId: pickupPointId,
-            expectedVersion: state.context?.version ?? 0,
+            expectedVersion: expectedVersion,
           );
       if (!_current(owner, shopSlug, generation)) return false;
-      await ref
-          .read(deliveryContextCacheProvider)
-          .write(ownerSubjectId: owner, context: selected);
+      if (!_matchesSelection(selected)) {
+        throw const DeliveryContextRepositoryException(
+          DeliveryContextFailureKind.unexpected,
+        );
+      }
+      await _cacheConfirmed(owner, selected, generation);
       if (!_current(owner, shopSlug, generation)) return false;
+      _pendingSelection = null;
+      _pendingVersion = null;
       state = DeliveryContextState(
         status: DeliveryContextViewStatus.ready,
         authenticated: true,
@@ -275,6 +369,13 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
     }
   }
 
+  bool _matchesSelection(CustomerDeliveryContext? value) =>
+      value != null &&
+      _matchesScope(value) &&
+      value.mode == _pendingSelection?.mode &&
+      value.addressId == _pendingSelection?.addressId &&
+      value.pickupPointId == _pendingSelection?.pickupPointId;
+
   Future<bool> _recordMutationFailure(
     DeliveryContextRepositoryException error,
     String? owner,
@@ -282,26 +383,19 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
     int generation,
   ) async {
     if (!_current(owner, shopSlug, generation)) return false;
-    final transient =
-        error.kind == DeliveryContextFailureKind.offline ||
-        error.kind == DeliveryContextFailureKind.timeout;
-    final failureGeneration = transient ? generation : ++_generation;
+    final keepContext =
+        _pendingSelection == null &&
+        (error.kind == DeliveryContextFailureKind.offline ||
+            error.kind == DeliveryContextFailureKind.timeout);
+    final failureGeneration = keepContext ? generation : ++_generation;
     state = state.copyWith(
       status: DeliveryContextViewStatus.failure,
-      clearContext: !transient,
-      isFromCache: transient ? null : false,
+      clearContext: !keepContext,
+      isFromCache: keepContext ? null : false,
       failure: error.kind,
       isMutating: false,
     );
-    if (!transient && owner != null) {
-      try {
-        await ref
-            .read(deliveryContextCacheProvider)
-            .remove(ownerSubjectId: owner, shopSlug: shopSlug);
-      } on Object {
-        // Conservare il diniego autorevole anche se lo storage non risponde.
-      }
-    }
+    if (!keepContext && owner != null) await _clearCache(owner, shopSlug);
     return _current(owner, shopSlug, failureGeneration);
   }
 

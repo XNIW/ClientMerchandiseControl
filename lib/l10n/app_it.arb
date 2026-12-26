@@ -631,6 +631,8 @@
   "reviewsEligibleEmpty": "Non hai prodotti da recensire.",
   "reviewsMineEmpty": "Non hai ancora inviato recensioni.",
   "afterSalesNoEligibleItems": "Nessun articolo di questo ordine è disponibile per una nuova richiesta di assistenza.",
+  "deliveryContextSelectionFailed": "Non è stato possibile confermare la scelta. Seleziona di nuovo la consegna o il ritiro prima di continuare.",
+  "deliveryContextPickupLoadFailed": "Non è stato possibile caricare i punti di ritiro.",
   "checkoutCheckOrder": "Verifica il mio ordine",
   "checkoutOrderUncertain": "Non sappiamo se il negozio ha ricevuto il tuo ordine. Verifica l’esito prima di farne un altro.",
   "checkoutViewReceipt": "Vedi ordine confermato",

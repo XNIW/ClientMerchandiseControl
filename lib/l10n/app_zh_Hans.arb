@@ -631,6 +631,8 @@
   "reviewsEligibleEmpty": "没有待评价的商品。",
   "reviewsMineEmpty": "你还没有提交过评价。",
   "afterSalesNoEligibleItems": "此订单中没有可再次申请售后的商品。",
+  "deliveryContextSelectionFailed": "无法确认你的选择。请重新选择配送或自提后再继续。",
+  "deliveryContextPickupLoadFailed": "无法加载自提点。",
   "checkoutCheckOrder": "核实我的订单",
   "checkoutOrderUncertain": "暂时无法确认商家是否收到订单。请先核实结果，再决定是否重新下单。",
   "checkoutViewReceipt": "查看已确认的订单",

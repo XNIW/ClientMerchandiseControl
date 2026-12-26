@@ -2168,6 +2168,14 @@ class AppLocalizationsZh extends AppLocalizations {
       'Ningún artículo de este pedido está disponible para una nueva solicitud de asistencia.';
 
   @override
+  String get deliveryContextSelectionFailed =>
+      'No pudimos confirmar la selección. Vuelve a elegir la entrega o el retiro antes de continuar.';
+
+  @override
+  String get deliveryContextPickupLoadFailed =>
+      'No pudimos cargar los puntos de retiro.';
+
+  @override
   String get checkoutCheckOrder => 'Verificar mi pedido';
 
   @override
@@ -4366,6 +4374,12 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get afterSalesNoEligibleItems => '此订单中没有可再次申请售后的商品。';
+
+  @override
+  String get deliveryContextSelectionFailed => '无法确认你的选择。请重新选择配送或自提后再继续。';
+
+  @override
+  String get deliveryContextPickupLoadFailed => '无法加载自提点。';
 
   @override
   String get checkoutCheckOrder => '核实我的订单';

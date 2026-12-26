@@ -2168,6 +2168,14 @@ class AppLocalizationsEs extends AppLocalizations {
       'Ningún artículo de este pedido está disponible para una nueva solicitud de asistencia.';
 
   @override
+  String get deliveryContextSelectionFailed =>
+      'No pudimos confirmar la selección. Vuelve a elegir la entrega o el retiro antes de continuar.';
+
+  @override
+  String get deliveryContextPickupLoadFailed =>
+      'No pudimos cargar los puntos de retiro.';
+
+  @override
   String get checkoutCheckOrder => 'Verificar mi pedido';
 
   @override

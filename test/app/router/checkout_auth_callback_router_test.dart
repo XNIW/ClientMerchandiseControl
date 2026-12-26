@@ -11,6 +11,7 @@ import 'package:client_merchandise_control/features/auth/domain/authenticated_cu
 import 'package:client_merchandise_control/features/cart/application/cart_state.dart';
 import 'package:client_merchandise_control/features/cart/domain/cart_models.dart';
 import 'package:client_merchandise_control/features/checkout/application/checkout_providers.dart';
+import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_providers.dart';
 import 'package:client_merchandise_control/features/orders/application/customer_order_providers.dart';
 import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
 import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
@@ -23,6 +24,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../features/checkout/checkout_test_support.dart';
 import '../../features/orders/customer_order_test_support.dart';
+import '../../support/commerce_surface_fixtures.dart';
 
 void main() {
   testWidgets('callback Google conserva la route checkout', (tester) async {
@@ -51,6 +53,10 @@ void main() {
           (config) async => repository,
         ),
         authCallbackSourceProvider.overrideWithValue(source),
+        deliveryContextRepositoryProvider.overrideWithValue(
+          Task054DeliveryRepository(Task054VisualState.empty),
+        ),
+        deliveryContextCacheProvider.overrideWithValue(Task054DeliveryCache()),
         checkoutCartStateProvider.overrideWithValue(
           CartState(
             status: CartViewStatus.ready,

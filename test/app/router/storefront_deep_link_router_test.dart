@@ -18,6 +18,7 @@ import 'package:client_merchandise_control/features/customer_notifications/appli
 import 'package:client_merchandise_control/features/customer_notifications/domain/customer_notification_failure.dart';
 import 'package:client_merchandise_control/features/customer_notifications/domain/customer_notification_models.dart';
 import 'package:client_merchandise_control/features/customer_notifications/domain/customer_notification_repository.dart';
+import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_providers.dart';
 import 'package:client_merchandise_control/features/orders/application/customer_order_providers.dart';
 import 'package:client_merchandise_control/features/orders/domain/customer_order_repository.dart';
 import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
@@ -368,6 +369,10 @@ ProviderContainer _container(
             ),
     ),
     authCallbackSourceProvider.overrideWithValue(source),
+    deliveryContextRepositoryProvider.overrideWithValue(
+      Task054DeliveryRepository(Task054VisualState.empty),
+    ),
+    deliveryContextCacheProvider.overrideWithValue(Task054DeliveryCache()),
     if (authRepository != null)
       authRepositoryFactoryProvider.overrideWithValue(
         (config) async => authRepository,

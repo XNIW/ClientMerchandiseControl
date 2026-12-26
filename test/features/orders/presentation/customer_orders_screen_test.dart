@@ -76,6 +76,55 @@ void main() {
   );
 
   testWidgets(
+    'un errore di sessione nel dettaglio non lascia il caricamento infinito',
+    (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      final repository = FakeCustomerOrderRepository()
+        ..detailOutcomes.add(
+          const CustomerOrderRepositoryException(
+            CustomerOrderFailureKind.unauthorized,
+          ),
+        );
+      final harness = _Harness(
+        repository: repository,
+        initialLocation: AppRoutes.orderLocation(orderTestOrder),
+      );
+      addTearDown(harness.dispose);
+      await tester.pumpWidget(
+        harness.app(textScaler: const TextScaler.linear(2)),
+      );
+      await _pumpUntil(
+        tester,
+        find.byKey(const ValueKey('order-detail-retry')),
+      );
+      expect(
+        harness.container.read(customerOrderControllerProvider).failure,
+        CustomerOrderFailureKind.unauthorized,
+      );
+      expect(find.byKey(const ValueKey('order-detail-loading')), findsNothing);
+      expect(find.textContaining('Inicia sesión nuevamente'), findsOneWidget);
+      final retry = find.byKey(const ValueKey('order-detail-retry'));
+      await tester.ensureVisible(retry);
+      await tester.pumpAndSettle();
+      await tester.tap(retry.hitTestable());
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('order-detail-timeline')),
+        findsOneWidget,
+      );
+      expect(repository.detailRequests, hasLength(2));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  registerOrderTrackingTests();
+  _registerOrderScreenTests();
+}
+
+/// Le stesse asserzioni su cronologia e dettaglio girano anche sui dispositivi.
+void registerOrderTrackingTests() {
+  testWidgets(
     'aggiornamento manuale senza chiavi e feed vecchio non fanno retrocedere lo stato',
     (tester) async {
       const delivery = CustomerOrderFulfillmentMode.delivery;
@@ -138,49 +187,6 @@ void main() {
     },
   );
 
-  testWidgets(
-    'un errore di sessione nel dettaglio non lascia il caricamento infinito',
-    (tester) async {
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.binding.setSurfaceSize(const Size(320, 568));
-      final repository = FakeCustomerOrderRepository()
-        ..detailOutcomes.add(
-          const CustomerOrderRepositoryException(
-            CustomerOrderFailureKind.unauthorized,
-          ),
-        );
-      final harness = _Harness(
-        repository: repository,
-        initialLocation: AppRoutes.orderLocation(orderTestOrder),
-      );
-      addTearDown(harness.dispose);
-      await tester.pumpWidget(
-        harness.app(textScaler: const TextScaler.linear(2)),
-      );
-      await _pumpUntil(
-        tester,
-        find.byKey(const ValueKey('order-detail-retry')),
-      );
-      expect(
-        harness.container.read(customerOrderControllerProvider).failure,
-        CustomerOrderFailureKind.unauthorized,
-      );
-      expect(find.byKey(const ValueKey('order-detail-loading')), findsNothing);
-      expect(find.textContaining('Inicia sesión nuevamente'), findsOneWidget);
-      final retry = find.byKey(const ValueKey('order-detail-retry'));
-      await tester.ensureVisible(retry);
-      await tester.pumpAndSettle();
-      await tester.tap(retry.hitTestable());
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('order-detail-timeline')),
-        findsOneWidget,
-      );
-      expect(repository.detailRequests, hasLength(2));
-      expect(tester.takeException(), isNull);
-    },
-  );
-
   for (final onResume in [false, true]) {
     testWidgets(
       'consegna senza chiavi aggiorna cronologia e lista dopo ${onResume ? "resume" : "join"}',
@@ -223,7 +229,7 @@ void main() {
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.paused,
           );
-          await tester.pump();
+          await tester.idle();
           expect(tracking.stream.hasListener, isFalse);
         }
         tracking.snapshot = _trackingWithoutLiveMap(
@@ -271,7 +277,9 @@ void main() {
       },
     );
   }
+}
 
+void _registerOrderScreenTests() {
   testWidgets('lista vuota offre il catalogo a testo 200% su schermo piccolo', (
     tester,
   ) async {

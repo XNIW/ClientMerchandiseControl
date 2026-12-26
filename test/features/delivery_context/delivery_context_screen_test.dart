@@ -25,7 +25,7 @@ import '../checkout/checkout_test_support.dart';
 import '../account/customer_account_test_support.dart';
 import '../../support/commerce_surface_fixtures.dart';
 
-void main() {
+void registerDeliveryChoiceTests() {
   testWidgets(
     'timeout selezione B dopo salvataggio non lascia ordinare con A',
     (tester) async {
@@ -161,6 +161,10 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+}
+
+void main() {
+  registerDeliveryChoiceTests();
 
   for (final entrypoint in ['create', 'edit', 'resolved']) {
     testWidgets(

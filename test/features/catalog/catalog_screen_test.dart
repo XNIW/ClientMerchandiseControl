@@ -1087,3 +1087,76 @@ final class _CatalogRepository implements StorefrontRepository {
     );
   }
 }
+
+/// Il tempo nativo include scheduling e rendering, con la stessa latenza e lo
+/// stesso dataset dei test a orologio controllato. I tempi non sono soglie.
+void registerNativeCatalogJourney() {
+  testWidgets(
+    'catalogo nativo con rete lenta, ritorno e invio durante la ricerca',
+    (tester) async {
+      final repository = _CatalogRepository(
+        paginated: true,
+        latency: const Duration(milliseconds: 600),
+      );
+      Future<void> waitFor(Finder target) async {
+        final deadline = tester.binding.clock.fromNowBy(
+          const Duration(seconds: 10),
+        );
+        while (target.evaluate().isEmpty &&
+            tester.binding.clock.now().isBefore(deadline)) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(target, findsOneWidget);
+      }
+
+      await tester.pumpWidget(_storefrontApp(repository));
+      await tester.pumpAndSettle();
+      final clock = Stopwatch()..start();
+      await tester.tap(find.byKey(const ValueKey('home-search')));
+      await waitFor(find.text('Producto 1'));
+      final first = clock.elapsedMilliseconds;
+      await tester.pumpAndSettle();
+      final scroll = find.byKey(const PageStorageKey<String>('catalog-scroll'));
+      await tester.drag(scroll, const Offset(0, -12000));
+      await tester.pumpAndSettle();
+      final card = find.byKey(ValueKey('open-product-${_product(25).id}'));
+      await waitFor(card);
+      await tester.ensureVisible(card);
+      await tester.pumpAndSettle();
+      double offset() =>
+          tester.widget<CustomScrollView>(scroll).controller!.offset;
+      final before = offset();
+      expect(before, greaterThan(0));
+      await tester.tap(card.hitTestable());
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(ValueKey('add-to-cart-${_product(25).id}')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      final delta = offset() - before;
+      expect(delta, closeTo(0, 0.1));
+      expect(repository.catalogCalls.map((call) => call.cursor), [
+        null,
+        _cursor,
+      ]);
+      await tester.drag(scroll, const Offset(0, 12000));
+      await tester.pumpAndSettle();
+      final field = find.byKey(const ValueKey('catalog-search'));
+      await tester.ensureVisible(field);
+      await tester.enterText(field, 'café');
+      clock.reset();
+      await tester.pump(
+        CatalogController.searchDebounce + const Duration(milliseconds: 150),
+      );
+      expect(repository.searchCalls, hasLength(1));
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await waitFor(find.text('Café encontrado'));
+      debugPrint(
+        'CATALOG_NATIVE first_ms=$first search_ms=${clock.elapsedMilliseconds} pages=${repository.catalogCalls.length} scroll_delta=$delta queries=${repository.searchCalls.length}',
+      );
+      expect(repository.searchCalls, hasLength(1));
+    },
+  );
+}

@@ -13,6 +13,9 @@ import 'package:client_merchandise_control/features/cart/presentation/cart_scree
 import 'package:client_merchandise_control/features/storefront/domain/storefront_models.dart';
 import 'package:client_merchandise_control/features/storefront/presentation/storefront_product_metadata.dart';
 import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
+import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
+import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_database.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/semantics.dart';
@@ -23,6 +26,11 @@ const _publicationId = '50000000-0000-4000-8000-000000000001';
 
 void main() {
   late GoRouter router;
+  late StorefrontCacheDatabase database;
+  setUp(() {
+    database = StorefrontCacheDatabase(NativeDatabase.memory());
+  });
+  tearDown(() => database.close());
 
   Widget buildApp({
     required _FakeGuestCartStore store,
@@ -63,6 +71,7 @@ void main() {
 
     return ProviderScope(
       overrides: [
+        storefrontCacheDatabaseProvider.overrideWithValue(database),
         appConfigProvider.overrideWithValue(_config()),
         customerAccountIdentityProvider.overrideWithValue(null),
         guestCartStoreProvider.overrideWithValue(store),

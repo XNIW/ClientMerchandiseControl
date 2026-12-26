@@ -315,8 +315,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
   }, onError: (Object _, StackTrace _) {});
 
   ref.listen<AuthState>(authControllerProvider, (previous, next) {
-    if (next is AuthAuthenticated &&
-        router.state.uri.path == AppRoutes.checkoutLocation) {
+    // La sessione persistita può arrivare prima del primo match di go_router.
+    final activePath = router.routerDelegate.currentConfiguration.isEmpty
+        ? router.routeInformationProvider.value.uri.path
+        : router.state.uri.path;
+    if (next is AuthAuthenticated && activePath == AppRoutes.checkoutLocation) {
       // Il cliente ha lasciato il login di un'altra sezione per acquistare.
       pendingProtectedNotificationToken = null;
       pendingProtectedOrderId = null;
@@ -352,7 +355,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         previous is AuthAuthenticated &&
         previous.origin == AuthSessionOrigin.callback;
     if (isCallbackAuthentication && !wasCallbackAuthentication) {
-      if (router.state.uri.path != AppRoutes.checkoutLocation) {
+      if (activePath != AppRoutes.checkoutLocation) {
         router.go(AppRoutes.accountLocation);
       }
     }

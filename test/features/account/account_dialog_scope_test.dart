@@ -13,6 +13,9 @@ import 'package:client_merchandise_control/features/auth/domain/auth_repository.
 import 'package:client_merchandise_control/features/auth/domain/auth_state.dart';
 import 'package:client_merchandise_control/features/auth/domain/authenticated_customer.dart';
 import 'package:client_merchandise_control/features/orders/application/customer_order_providers.dart';
+import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
+import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_database.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -231,8 +234,10 @@ openAccount(WidgetTester tester) async {
   final auth = SessionRepository(user(testCustomerSubject));
   final source = CallbackSource();
   final account = FakeCustomerAccountRepository();
+  final database = StorefrontCacheDatabase(NativeDatabase.memory());
   final container = ProviderContainer(
     overrides: [
+      storefrontCacheDatabaseProvider.overrideWithValue(database),
       appConfigProvider.overrideWithValue(AppConfig.authFlowTest()),
       authRepositoryFactoryProvider.overrideWithValue((_) async => auth),
       authCallbackSourceProvider.overrideWithValue(source),
@@ -249,6 +254,7 @@ openAccount(WidgetTester tester) async {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     container.dispose();
+    await database.close();
     await auth.dispose();
     await source.dispose();
   });

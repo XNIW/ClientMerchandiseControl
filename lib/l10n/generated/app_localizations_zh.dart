@@ -2149,6 +2149,35 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get searchHistoryLoadFailed =>
+      'No se pudieron cargar las búsquedas recientes.';
+
+  @override
+  String get searchHistorySaveFailed =>
+      'No se pudieron guardar los cambios en las búsquedas recientes.';
+
+  @override
+  String get reviewsEligibleEmpty =>
+      'No tienes productos pendientes de reseñar.';
+
+  @override
+  String get reviewsMineEmpty => 'Aún no has enviado reseñas.';
+
+  @override
+  String get afterSalesNoEligibleItems =>
+      'Ningún artículo de este pedido está disponible para una nueva solicitud de asistencia.';
+
+  @override
+  String get checkoutCheckOrder => 'Verificar mi pedido';
+
+  @override
+  String get checkoutOrderUncertain =>
+      'No sabemos si la tienda recibió tu pedido. Verifica el resultado antes de hacer otro.';
+
+  @override
+  String get checkoutViewReceipt => 'Ver pedido confirmado';
+
+  @override
   String get reviewsEmpty => 'Todavía no hay reseñas publicadas.';
 
   @override
@@ -4322,6 +4351,30 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
   String reviewsCount(int count) {
     return '$count 条评价';
   }
+
+  @override
+  String get searchHistoryLoadFailed => '无法加载最近搜索。';
+
+  @override
+  String get searchHistorySaveFailed => '无法保存最近搜索的更改。';
+
+  @override
+  String get reviewsEligibleEmpty => '没有待评价的商品。';
+
+  @override
+  String get reviewsMineEmpty => '你还没有提交过评价。';
+
+  @override
+  String get afterSalesNoEligibleItems => '此订单中没有可再次申请售后的商品。';
+
+  @override
+  String get checkoutCheckOrder => '核实我的订单';
+
+  @override
+  String get checkoutOrderUncertain => '暂时无法确认商家是否收到订单。请先核实结果，再决定是否重新下单。';
+
+  @override
+  String get checkoutViewReceipt => '查看已确认的订单';
 
   @override
   String get reviewsEmpty => '暂无已发布评价。';

@@ -65,28 +65,35 @@ final class _AfterSalesList extends ConsumerWidget {
     if (state.isLoading && state.cases.isEmpty) {
       return const Center(child: CircularProgressIndicator());
     }
+    final failed = state.failure != null;
+    final refresh = ref
+        .read(customerAfterSalesControllerProvider.notifier)
+        .refresh;
     return RefreshIndicator.adaptive(
-      onRefresh: ref
-          .read(customerAfterSalesControllerProvider.notifier)
-          .refresh,
+      onRefresh: refresh,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.all(AppSpacing.lg),
         children: [
-          if (state.failure != null)
-            _FailureBanner(message: l10n.afterSalesFailure),
           if (state.cases.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
-              child: Column(
-                children: [
-                  const Icon(Icons.support_agent_outlined, size: 48),
-                  const SizedBox(height: AppSpacing.md),
-                  Text(l10n.afterSalesEmpty, textAlign: TextAlign.center),
-                ],
+            Semantics(
+              liveRegion: true,
+              child: StorefrontEmptyState(
+                icon: failed
+                    ? Icons.cloud_off_outlined
+                    : Icons.support_agent_outlined,
+                title: l10n.afterSalesTitle,
+                message: failed ? l10n.afterSalesFailure : l10n.afterSalesEmpty,
+                actionLabel: failed
+                    ? l10n.customerAccountRetry
+                    : l10n.ordersTitle,
+                onAction: failed
+                    ? refresh
+                    : () => context.go(AppRoutes.ordersLocation),
               ),
             )
-          else
+          else ...[
+            if (failed) _FailureBanner(message: l10n.afterSalesFailure),
             ...state.cases.map(
               (value) => Card(
                 child: ListTile(
@@ -103,6 +110,7 @@ final class _AfterSalesList extends ConsumerWidget {
                 ),
               ),
             ),
+          ],
         ],
       ),
     );
@@ -312,10 +320,19 @@ final class _AfterSalesCreateFormState
       });
     }
     if (_scopeValid) {
-      _items = ref
-          .read(customerAfterSalesRepositoryProvider)
-          .listOrderLines(widget.orderId);
+      _items = _loadOrderLines();
     }
+  }
+
+  Future<CustomerAfterSalesOrderLines> _loadOrderLines() => ref
+      .read(customerAfterSalesRepositoryProvider)
+      .listOrderLines(widget.orderId);
+
+  void _retryOrderLines() {
+    if (!_isCurrent) return;
+    setState(() {
+      _items = _loadOrderLines();
+    });
   }
 
   void _invalidateScope() {
@@ -450,8 +467,35 @@ final class _AfterSalesCreateFormState
         if (snapshot.connectionState != ConnectionState.done) {
           return const Center(child: CircularProgressIndicator());
         }
-        if (snapshot.hasError || snapshot.data == null) {
-          return Center(child: Text(l10n.afterSalesFailure));
+        final lines = snapshot.data;
+        final failed =
+            lines == null ||
+            lines.shopSlug != _shop ||
+            lines.orderId != widget.orderId;
+        if (failed || !lines.items.any((line) => line.canRequest)) {
+          return ListView(
+            padding: const EdgeInsets.all(AppSpacing.lg),
+            children: [
+              Semantics(
+                liveRegion: true,
+                child: StorefrontEmptyState(
+                  icon: failed
+                      ? Icons.cloud_off_outlined
+                      : Icons.support_agent_outlined,
+                  title: l10n.afterSalesCreate,
+                  message: failed
+                      ? l10n.afterSalesFailure
+                      : l10n.afterSalesNoEligibleItems,
+                  actionLabel: failed
+                      ? l10n.customerAccountRetry
+                      : l10n.afterSalesBackToList,
+                  onAction: failed
+                      ? _retryOrderLines
+                      : () => context.go(AppRoutes.afterSalesBaseLocation),
+                ),
+              ),
+            ],
+          );
         }
         return ListView(
           padding: const EdgeInsets.all(AppSpacing.lg),
@@ -498,7 +542,7 @@ final class _AfterSalesCreateFormState
               l10n.afterSalesItems,
               style: Theme.of(context).textTheme.titleMedium,
             ),
-            ...snapshot.data!.items.map((item) {
+            ...lines.items.map((item) {
               final selectedQuantity = _selected[item.orderItemId];
               return Semantics(
                 enabled: item.canRequest && !state.isMutating,

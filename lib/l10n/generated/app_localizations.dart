@@ -3787,6 +3787,54 @@ abstract class AppLocalizations {
   /// **'{count} reseñas'**
   String reviewsCount(int count);
 
+  /// No description provided for @searchHistoryLoadFailed.
+  ///
+  /// In es, this message translates to:
+  /// **'No se pudieron cargar las búsquedas recientes.'**
+  String get searchHistoryLoadFailed;
+
+  /// No description provided for @searchHistorySaveFailed.
+  ///
+  /// In es, this message translates to:
+  /// **'No se pudieron guardar los cambios en las búsquedas recientes.'**
+  String get searchHistorySaveFailed;
+
+  /// No description provided for @reviewsEligibleEmpty.
+  ///
+  /// In es, this message translates to:
+  /// **'No tienes productos pendientes de reseñar.'**
+  String get reviewsEligibleEmpty;
+
+  /// No description provided for @reviewsMineEmpty.
+  ///
+  /// In es, this message translates to:
+  /// **'Aún no has enviado reseñas.'**
+  String get reviewsMineEmpty;
+
+  /// No description provided for @afterSalesNoEligibleItems.
+  ///
+  /// In es, this message translates to:
+  /// **'Ningún artículo de este pedido está disponible para una nueva solicitud de asistencia.'**
+  String get afterSalesNoEligibleItems;
+
+  /// No description provided for @checkoutCheckOrder.
+  ///
+  /// In es, this message translates to:
+  /// **'Verificar mi pedido'**
+  String get checkoutCheckOrder;
+
+  /// No description provided for @checkoutOrderUncertain.
+  ///
+  /// In es, this message translates to:
+  /// **'No sabemos si la tienda recibió tu pedido. Verifica el resultado antes de hacer otro.'**
+  String get checkoutOrderUncertain;
+
+  /// No description provided for @checkoutViewReceipt.
+  ///
+  /// In es, this message translates to:
+  /// **'Ver pedido confirmado'**
+  String get checkoutViewReceipt;
+
   /// No description provided for @reviewsEmpty.
   ///
   /// In es, this message translates to:

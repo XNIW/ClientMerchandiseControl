@@ -4,6 +4,7 @@ import 'package:client_merchandise_control/app/router/app_router.dart';
 import 'package:client_merchandise_control/features/after_sales/application/customer_after_sales_controller.dart';
 import 'package:client_merchandise_control/features/after_sales/domain/customer_after_sales_models.dart';
 import 'package:client_merchandise_control/features/after_sales/domain/customer_after_sales_repository.dart';
+import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -18,6 +19,70 @@ const _nameB = 'Riga ordine B';
 const _noteA = 'Nota soltanto per ordine A';
 
 void main() {
+  testWidgets('risposta di un altro negozio non espone righe né invio', (
+    tester,
+  ) async {
+    final repository = _OrderQueryRepository(deferA: true);
+    await openCustomerSessionRoute(
+      tester,
+      location: AppRoutes.afterSalesCreateLocation(orderTestOrder),
+      overrides: [
+        customerAfterSalesRepositoryProvider.overrideWithValue(repository),
+      ],
+    );
+    repository.pendingA.complete(_lines(orderTestOrder, shop: 'other-shop'));
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(find.byType(AppBar)));
+    expect(find.text(_nameA), findsNothing);
+    expect(find.text(l10n.afterSalesFailure), findsOneWidget);
+    expect(find.byKey(const ValueKey('after-sales-submit')), findsNothing);
+    expect(repository.drafts, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('nessun modulo se tutte le quantità sono già richieste', (
+    tester,
+  ) async {
+    final repository = _OrderQueryRepository(deferA: true);
+    final rig = await openCustomerSessionRoute(
+      tester,
+      location: AppRoutes.afterSalesCreateLocation(orderTestOrder),
+      overrides: [
+        customerAfterSalesRepositoryProvider.overrideWithValue(repository),
+      ],
+    );
+    repository.pendingA.complete(
+      CustomerAfterSalesOrderLines(
+        orderId: orderTestOrder,
+        shopSlug: orderTestShop,
+        items: const [
+          CustomerAfterSalesOrderLine(
+            orderItemId: _lineA,
+            name: _nameA,
+            orderedQuantity: 1,
+            existingOpenQuantity: 1,
+            maximumRequestQuantity: 0,
+          ),
+        ],
+        serverTime: orderTestNow,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(find.byType(AppBar)));
+    expect(find.text(l10n.afterSalesNoEligibleItems), findsOneWidget);
+    expect(find.byKey(const ValueKey('after-sales-submit')), findsNothing);
+    expect(find.byType(Checkbox), findsNothing);
+    await tester.tap(find.text(l10n.afterSalesBackToList));
+    await tester.pumpAndSettle();
+    expect(
+      rig.container.read(appRouterProvider).state.uri.toString(),
+      AppRoutes.afterSalesBaseLocation,
+    );
+    expect(repository.lineRequests, [orderTestOrder]);
+    expect(repository.drafts, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('query ordine mantiene A-A e separa il nuovo form B', (
     tester,
   ) async {
@@ -125,21 +190,23 @@ void main() {
   });
 }
 
-CustomerAfterSalesOrderLines _lines(String orderId) =>
-    CustomerAfterSalesOrderLines(
-      orderId: orderId,
-      shopSlug: orderTestShop,
-      items: [
-        CustomerAfterSalesOrderLine(
-          orderItemId: orderId == orderTestOrder ? _lineA : _lineB,
-          name: orderId == orderTestOrder ? _nameA : _nameB,
-          orderedQuantity: 1,
-          existingOpenQuantity: 0,
-          maximumRequestQuantity: 1,
-        ),
-      ],
-      serverTime: orderTestNow,
-    );
+CustomerAfterSalesOrderLines _lines(
+  String orderId, {
+  String shop = orderTestShop,
+}) => CustomerAfterSalesOrderLines(
+  orderId: orderId,
+  shopSlug: shop,
+  items: [
+    CustomerAfterSalesOrderLine(
+      orderItemId: orderId == orderTestOrder ? _lineA : _lineB,
+      name: orderId == orderTestOrder ? _nameA : _nameB,
+      orderedQuantity: 1,
+      existingOpenQuantity: 0,
+      maximumRequestQuantity: 1,
+    ),
+  ],
+  serverTime: orderTestNow,
+);
 
 final class _OrderQueryRepository implements CustomerAfterSalesRepository {
   _OrderQueryRepository({this.deferA = false});

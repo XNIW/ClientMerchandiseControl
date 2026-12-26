@@ -82,6 +82,7 @@ class HomeController extends Notifier<HomeState> {
   @override
   HomeState build() {
     _disposed = false;
+    ref.watch(appConfigProvider.select((config) => config.storefrontShopSlug));
     final readiness = ref.read(backendReadinessControllerProvider);
     ref.listen(
       backendReadinessControllerProvider,
@@ -122,15 +123,19 @@ class HomeController extends Notifier<HomeState> {
   }
 
   HomeState _startAfterBuild() {
+    final generation = _generation;
     scheduleMicrotask(() {
-      if (!_disposed) unawaited(_load());
+      if (!_disposed && generation == _generation) unawaited(_load());
     });
     return const HomeState.loading();
   }
 
   HomeState _startCacheAfterBuild() {
+    final generation = _generation;
     scheduleMicrotask(() {
-      if (!_disposed) unawaited(_load(cacheOnly: true));
+      if (!_disposed && generation == _generation) {
+        unawaited(_load(cacheOnly: true));
+      }
     });
     return const HomeState.offline();
   }

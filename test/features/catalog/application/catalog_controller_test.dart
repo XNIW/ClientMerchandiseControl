@@ -24,6 +24,44 @@ import '../../../support/collecting_observability.dart';
 
 void main() {
   test(
+    'la stessa ricerca nel nuovo negozio non riusa i risultati precedenti',
+    () async {
+      final repository = _CatalogRepository(
+        categoryResponses: [
+          () async => _categoriesPage(),
+          () async => _categoriesPage(),
+        ],
+        catalogResponses: [
+          () async => _catalogPage([]),
+          () async => _catalogPage([]),
+        ],
+        searchResponses: [
+          () async => _searchPage([_product('1', 'Café A')], query: 'cafe'),
+          () async => _searchPage([_product('2', 'Café B')], query: 'cafe'),
+        ],
+      );
+      final container = _container(repository);
+      addTearDown(container.dispose);
+      final controller = container.read(catalogControllerProvider.notifier);
+      await _flush();
+      await controller.submitSearch('cafe');
+      expect(
+        container.read(catalogControllerProvider).items.single.name,
+        'Café A',
+      );
+      container.read(_shop.notifier).state = 'storefront-other';
+      expect(container.read(catalogControllerProvider).items, isEmpty);
+      await _flush();
+      await controller.submitSearch('cafe');
+      expect(
+        container.read(catalogControllerProvider).items.single.name,
+        'Café B',
+      );
+      expect(repository.searchCalls, hasLength(2));
+    },
+  );
+
+  test(
     'telemetry catalogo usa solo bucket e mai query o publication id',
     () async {
       final observability = CollectingObservabilityPort();
@@ -334,6 +372,132 @@ void main() {
     },
   );
 
+  test(
+    'submit dopo il debounce condivide la ricerca lenta e conserva le pagine',
+    () async {
+      final scheduler = ManualAppScheduler();
+      final pending = Completer<StorefrontSearchPage>();
+      final repository = _CatalogRepository(
+        categoryResponses: [() async => _categoriesPage()],
+        catalogResponses: [() async => _catalogPage([])],
+        searchResponses: [
+          () => pending.future,
+          () async =>
+              _searchPage([_product('2', 'Café molido')], query: 'cafe'),
+        ],
+      );
+      final container = _container(repository, scheduler: scheduler);
+      addTearDown(container.dispose);
+      final controller = container.read(catalogControllerProvider.notifier);
+      await _flush();
+      controller.updateSearchQuery('cafe');
+      scheduler.advance(CatalogController.searchDebounce);
+      await _flush();
+      expect(repository.searchCalls, hasLength(1));
+      final same = controller.submitSearch(' cafe ');
+      await _flush();
+      expect(repository.searchCalls, hasLength(1));
+      expect(repository.searchCancellations.single.isCancelled, isFalse);
+      pending.complete(
+        _searchPage([_product('1', 'Café')], query: 'cafe', nextCursor: 'next'),
+      );
+      await same;
+      await _flush();
+      await controller.loadMore();
+      await controller.submitSearch('cafe');
+      expect(repository.searchCalls.map((call) => call.cursor), [null, 'next']);
+      expect(container.read(catalogControllerProvider).items, hasLength(2));
+    },
+  );
+
+  test(
+    'la prima ricerca non ripete la pagina se il catalogo è ancora in volo',
+    () async {
+      final pending = Completer<StorefrontCatalogPage>();
+      final repository = _CatalogRepository(
+        categoryResponses: [
+          () async => _categoriesPage(),
+          () async => _categoriesPage(),
+        ],
+        catalogResponses: [() => pending.future],
+        searchResponses: [
+          () async => _searchPage([], query: 'cafe'),
+          () async => _searchPage([], query: 'cafe'),
+        ],
+      );
+      final container = _container(repository);
+      addTearDown(container.dispose);
+      final controller = container.read(catalogControllerProvider.notifier);
+      await _flush();
+      controller.updateSearchQuery('cafe');
+      await controller.submitSearch('cafe');
+      pending.complete(_catalogPage([_product('1', 'Vecchio')]));
+      await _flush();
+      expect(repository.searchCalls, hasLength(1));
+      expect(
+        container.read(catalogControllerProvider).status,
+        CatalogLoadStatus.empty,
+      );
+      await controller.submitSearch('cafe');
+      expect(repository.searchCalls, hasLength(1));
+    },
+  );
+
+  test('submit della stessa query dopo timeout ritenta la richiesta', () async {
+    final repository = _CatalogRepository(
+      categoryResponses: [() async => _categoriesPage()],
+      catalogResponses: [() async => _catalogPage([])],
+      searchResponses: [
+        () => Future.error(
+          const StorefrontFailure(
+            StorefrontFailureKind.timeout,
+            code: 'request_timeout',
+          ),
+        ),
+        () async => _searchPage([_product('1', 'Café')], query: 'cafe'),
+      ],
+    );
+    final container = _container(repository);
+    addTearDown(container.dispose);
+    final controller = container.read(catalogControllerProvider.notifier);
+    await _flush();
+    await controller.submitSearch('cafe');
+    expect(
+      container.read(catalogControllerProvider).status,
+      CatalogLoadStatus.offline,
+    );
+    await controller.submitSearch('cafe');
+    expect(repository.searchCalls, hasLength(2));
+    expect(
+      container.read(catalogControllerProvider).status,
+      CatalogLoadStatus.data,
+    );
+  });
+
+  test('la stessa ricerca conserva la scadenza del catalogo', () async {
+    final scheduler = ManualAppScheduler();
+    final repository = _CatalogRepository(
+      categoryResponses: [() async => _categoriesPage()],
+      catalogResponses: [() async => _catalogPage([])],
+      searchResponses: [
+        () async => _searchPage([], query: 'cafe'),
+        () async => _searchPage([_product('1', 'Café')], query: 'cafe'),
+      ],
+    );
+    final container = _container(repository, scheduler: scheduler);
+    addTearDown(container.dispose);
+    final controller = container.read(catalogControllerProvider.notifier);
+    await _flush();
+    await controller.submitSearch('cafe');
+    scheduler.advance(storefrontCacheFreshTtl);
+    await controller.submitSearch('cafe');
+    expect(repository.searchCalls, hasLength(1));
+    scheduler.advance(const Duration(microseconds: 1));
+    await controller.submitSearch('cafe');
+    expect(repository.searchCalls, hasLength(2));
+    expect(container.read(catalogControllerProvider).items.single.name, 'Café');
+  });
+
   test('filtri e sort sono server-side e reset atomico', () async {
     final repository = _CatalogRepository(
       categoryResponses: [() async => _categoriesPage()],
@@ -479,20 +643,22 @@ void main() {
   });
 }
 
+final _shop = StateProvider((_) => 'storefront-test');
+
 ProviderContainer _container(
   StorefrontRepository repository, {
   AppScheduler? scheduler,
   ObservabilityPort? observability,
 }) => ProviderContainer(
   overrides: [
-    appConfigProvider.overrideWithValue(
-      AppConfig.fromValues(
+    appConfigProvider.overrideWith(
+      (ref) => AppConfig.fromValues(
         appEnvironment: 'staging',
         supabaseUrl: 'https://staging.example.invalid',
         supabasePublishableKey: 'sb_publishable_staging',
         authRedirectUri: AppConfig.allowedAuthRedirectUri,
         googleAuthEnabled: 'false',
-        storefrontShopSlug: 'storefront-test',
+        storefrontShopSlug: ref.watch(_shop),
       ),
     ),
     backendReadinessRepositoryProvider.overrideWithValue(
@@ -502,6 +668,8 @@ ProviderContainer _container(
     if (observability != null)
       observabilityProvider.overrideWithValue(observability),
     if (scheduler != null) appSchedulerProvider.overrideWithValue(scheduler),
+    if (scheduler is ManualAppScheduler)
+      appClockProvider.overrideWithValue(scheduler.now),
     storefrontCacheRepositoryProvider.overrideWithValue(
       const DisabledStorefrontCacheRepository(),
     ),

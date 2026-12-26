@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import '../../../app/design_system/tokens/app_sizes.dart';
 import '../../../app/design_system/tokens/app_radii.dart';
 import '../../../app/design_system/tokens/app_spacing.dart';
+import '../../../app/design_system/widgets/storefront_empty_state.dart';
 import '../../../app/router/app_routes.dart';
 import '../../../core/config/app_config.dart';
 import '../../../l10n/generated/app_localizations.dart';
@@ -248,6 +249,21 @@ final class _CustomerReviewsScreenState
     extends ConsumerState<CustomerReviewsScreen> {
   var _showEligible = true;
 
+  Future<void> _refresh() async {
+    final request = ref.refresh(customerReviewsAccountProvider.future);
+    try {
+      await request;
+    } on CustomerReviewException {
+      // L'AsyncError del provider mostra l'errore e il retry nella stessa scheda.
+      // Una risposta superata non appartiene alla nuova sessione.
+      if (mounted &&
+          identical(request, ref.read(customerReviewsAccountProvider.future)) &&
+          !ref.read(customerReviewsAccountProvider).hasError) {
+        rethrow;
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -279,88 +295,93 @@ final class _CustomerReviewsScreenState
             ),
             Expanded(
               child: reviews.when(
+                skipLoadingOnRefresh: false,
                 loading: () => const Center(child: CircularProgressIndicator()),
-                error: (_, _) => Center(child: Text(l10n.reviewsLoadFailure)),
+                error: (_, _) => const SingleChildScrollView(
+                  padding: EdgeInsets.all(AppSpacing.md),
+                  child: _ReviewsReadFailure(),
+                ),
                 data: (value) {
                   final empty = _showEligible
                       ? value.eligible.isEmpty
                       : value.items.isEmpty;
-                  if (empty) return Center(child: Text(l10n.reviewsEmpty));
                   return RefreshIndicator.adaptive(
-                    onRefresh: () =>
-                        ref.refresh(customerReviewsAccountProvider.future),
+                    onRefresh: _refresh,
                     child: ListView(
                       physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.all(AppSpacing.md),
-                      children: _showEligible
-                          ? value.eligible
-                                .map(
-                                  (line) => Card(
-                                    child: Padding(
-                                      padding: const EdgeInsets.all(
-                                        AppSpacing.md,
+                      children: [
+                        if (empty)
+                          StorefrontEmptyState(
+                            icon: Icons.rate_review_outlined,
+                            title: _showEligible
+                                ? l10n.reviewsToReview
+                                : l10n.reviewsMine,
+                            message: _showEligible
+                                ? l10n.reviewsEligibleEmpty
+                                : l10n.reviewsMineEmpty,
+                            actionLabel: l10n.ordersTitle,
+                            onAction: () =>
+                                context.go(AppRoutes.ordersLocation),
+                          ),
+                        if (_showEligible)
+                          for (final line in value.eligible)
+                            Card(
+                              child: Padding(
+                                padding: const EdgeInsets.all(AppSpacing.md),
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    Text(
+                                      line.name,
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.titleMedium,
+                                    ),
+                                    const SizedBox(height: AppSpacing.xs),
+                                    Text(l10n.reviewsVerified),
+                                    const SizedBox(height: AppSpacing.md),
+                                    FilledButton(
+                                      onPressed: () => showCustomerReviewDialog(
+                                        context,
+                                        ref,
+                                        eligible: line,
                                       ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
-                                        children: [
-                                          Text(
-                                            line.name,
-                                            style: Theme.of(
+                                      child: Text(l10n.reviewsLeave),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        if (!_showEligible)
+                          for (final review in value.items)
+                            Card(
+                              child: ListTile(
+                                title: _RatingStars(rating: review.rating),
+                                subtitle: Text(
+                                  [
+                                    _reviewStatus(l10n, review.status),
+                                    ?review.comment,
+                                  ].join('\n'),
+                                ),
+                                trailing:
+                                    review.status ==
+                                        CustomerReviewStatus.withdrawn
+                                    ? null
+                                    : IconButton(
+                                        tooltip: l10n.reviewsEdit,
+                                        onPressed: () =>
+                                            showCustomerReviewDialog(
                                               context,
-                                            ).textTheme.titleMedium,
-                                          ),
-                                          const SizedBox(height: AppSpacing.xs),
-                                          Text(l10n.reviewsVerified),
-                                          const SizedBox(height: AppSpacing.md),
-                                          FilledButton(
-                                            onPressed: () =>
-                                                showCustomerReviewDialog(
-                                                  context,
-                                                  ref,
-                                                  eligible: line,
-                                                ),
-                                            child: Text(l10n.reviewsLeave),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                )
-                                .toList()
-                          : value.items
-                                .map(
-                                  (review) => Card(
-                                    child: ListTile(
-                                      title: _RatingStars(
-                                        rating: review.rating,
-                                      ),
-                                      subtitle: Text(
-                                        [
-                                          _reviewStatus(l10n, review.status),
-                                          ?review.comment,
-                                        ].join('\n'),
-                                      ),
-                                      trailing:
-                                          review.status ==
-                                              CustomerReviewStatus.withdrawn
-                                          ? null
-                                          : IconButton(
-                                              tooltip: l10n.reviewsEdit,
-                                              onPressed: () =>
-                                                  showCustomerReviewDialog(
-                                                    context,
-                                                    ref,
-                                                    review: review,
-                                                  ),
-                                              icon: const Icon(
-                                                Icons.edit_outlined,
-                                              ),
+                                              ref,
+                                              review: review,
                                             ),
-                                    ),
-                                  ),
-                                )
-                                .toList(),
+                                        icon: const Icon(Icons.edit_outlined),
+                                      ),
+                              ),
+                            ),
+                      ],
                     ),
                   );
                 },
@@ -368,6 +389,25 @@ final class _CustomerReviewsScreenState
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+final class _ReviewsReadFailure extends ConsumerWidget {
+  const _ReviewsReadFailure();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = AppLocalizations.of(context);
+    return Semantics(
+      liveRegion: true,
+      child: StorefrontEmptyState(
+        icon: Icons.cloud_off_outlined,
+        title: l10n.reviewsTitle,
+        message: l10n.reviewsLoadFailure,
+        actionLabel: l10n.backendRetry,
+        onAction: () => ref.invalidate(customerReviewsAccountProvider),
       ),
     );
   }
@@ -383,6 +423,8 @@ final class CustomerOrderReviewsCard extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final account = ref.watch(customerReviewsAccountProvider);
     return account.maybeWhen(
+      skipLoadingOnRefresh: false,
+      error: (_, _) => const _ReviewsReadFailure(),
       data: (value) {
         final eligible = value.eligible
             .where((line) => line.orderId == orderId)

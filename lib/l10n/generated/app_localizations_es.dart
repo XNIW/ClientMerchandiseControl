@@ -2149,6 +2149,35 @@ class AppLocalizationsEs extends AppLocalizations {
   }
 
   @override
+  String get searchHistoryLoadFailed =>
+      'No se pudieron cargar las búsquedas recientes.';
+
+  @override
+  String get searchHistorySaveFailed =>
+      'No se pudieron guardar los cambios en las búsquedas recientes.';
+
+  @override
+  String get reviewsEligibleEmpty =>
+      'No tienes productos pendientes de reseñar.';
+
+  @override
+  String get reviewsMineEmpty => 'Aún no has enviado reseñas.';
+
+  @override
+  String get afterSalesNoEligibleItems =>
+      'Ningún artículo de este pedido está disponible para una nueva solicitud de asistencia.';
+
+  @override
+  String get checkoutCheckOrder => 'Verificar mi pedido';
+
+  @override
+  String get checkoutOrderUncertain =>
+      'No sabemos si la tienda recibió tu pedido. Verifica el resultado antes de hacer otro.';
+
+  @override
+  String get checkoutViewReceipt => 'Ver pedido confirmado';
+
+  @override
   String get reviewsEmpty => 'Todavía no hay reseñas publicadas.';
 
   @override

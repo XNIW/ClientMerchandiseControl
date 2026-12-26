@@ -97,17 +97,22 @@ final class SharedPreferencesSearchHistoryStore implements SearchHistoryStore {
   @override
   Future<List<String>> read(String shopSlug) async {
     final prefs = await SharedPreferences.getInstance();
-    return (prefs.getStringList('$_prefix$shopSlug') ?? const [])
-        .where(_validQuery)
-        .take(10)
-        .toList(growable: false);
+    final stored = prefs.get('$_prefix$shopSlug');
+    if (stored == null) return const [];
+    if (stored is! List ||
+        stored.any((value) => value is! String || !_validQuery(value))) {
+      throw const FormatException('search_history_invalid');
+    }
+    return stored.cast<String>().take(10).toList(growable: false);
   }
 
   @override
   Future<void> write(String shopSlug, List<String> values) async {
     final bounded = values.where(_validQuery).take(10).toList(growable: false);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setStringList('$_prefix$shopSlug', bounded);
+    if (!await prefs.setStringList('$_prefix$shopSlug', bounded)) {
+      throw Exception('search_history_write_failed');
+    }
   }
 }
 

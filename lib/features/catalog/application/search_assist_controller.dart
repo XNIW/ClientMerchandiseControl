@@ -26,19 +26,21 @@ final searchAssistControllerProvider =
 final class SearchAssistController extends Notifier<SearchAssistState> {
   Timer? _debounce;
   var _requestGeneration = 0;
+  var _historyScope = 0;
+  late Future<void> _historyReady;
+  Future<void> _writes = Future.value();
   String? _shopSlug;
 
   @override
   SearchAssistState build() {
     final shopSlug = ref.watch(appConfigProvider).storefrontShopSlug;
-    if (_shopSlug != shopSlug) {
-      _shopSlug = shopSlug;
-      final generation = ++_requestGeneration;
-      scheduleMicrotask(() => _loadHistory(shopSlug, generation));
-    }
+    _shopSlug = shopSlug;
+    final scope = ++_historyScope;
+    _historyReady = _writes.then((_) => _loadHistory(shopSlug, scope));
     ref.onDispose(() {
       _debounce?.cancel();
       _requestGeneration++;
+      _historyScope++;
     });
     return const SearchAssistState();
   }
@@ -47,7 +49,9 @@ final class SearchAssistController extends Notifier<SearchAssistState> {
     final query = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
     _debounce?.cancel();
     final generation = ++_requestGeneration;
-    if (query.runes.length < 2 || query.runes.length > 80) {
+    if (_shopSlug == null ||
+        query.runes.length < 2 ||
+        query.runes.length > 80) {
       state = state.copyWith(
         query: query,
         suggestions: const [],
@@ -55,7 +59,11 @@ final class SearchAssistController extends Notifier<SearchAssistState> {
       );
       return;
     }
-    state = state.copyWith(query: query, isLoading: true);
+    state = state.copyWith(
+      query: query,
+      isLoading: true,
+      suggestions: const [],
+    );
     _debounce = Timer(const Duration(milliseconds: 250), () async {
       final shopSlug = _shopSlug;
       if (shopSlug == null) return;
@@ -77,45 +85,77 @@ final class SearchAssistController extends Notifier<SearchAssistState> {
   Future<void> submit(String raw) async {
     _debounce?.cancel();
     _requestGeneration++;
-    state = state.copyWith(isLoading: false, suggestions: const []);
     final query = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
-    if (query.runes.length < 2 || query.runes.length > 80) return;
-    final shopSlug = _shopSlug;
-    if (shopSlug == null) return;
-    final history = [
-      query,
-      ...state.history.where(
-        (value) => value.toLowerCase() != query.toLowerCase(),
-      ),
-    ].take(10).toList(growable: false);
     state = state.copyWith(
-      history: history,
-      suggestions: const [],
       query: query,
+      isLoading: false,
+      suggestions: const [],
     );
-    await ref.read(searchHistoryStoreProvider).write(shopSlug, history);
+    if (query.runes.length < 2 || query.runes.length > 80) return;
+    await _editHistory(
+      (current) => [
+        query,
+        ...current.where((value) => value.toLowerCase() != query.toLowerCase()),
+      ].take(10).toList(growable: false),
+    );
   }
 
-  Future<void> remove(String query) async {
+  Future<void> remove(String query) => _editHistory(
+    (current) => current.where((value) => value != query).toList(),
+  );
+
+  Future<void> clear() => _editHistory((_) => const []);
+
+  Future<void> retryHistory() {
+    if (state.historyStatus == SearchHistoryStatus.readFailed) {
+      state = state.copyWith(historyStatus: SearchHistoryStatus.ready);
+      return _historyReady = _loadHistory(_shopSlug, _historyScope);
+    }
+    return _editHistory((current) => current);
+  }
+
+  // La lettura iniziale precede le modifiche, ma né i suggerimenti né i
+  // risultati del catalogo dipendono dalla velocità dello storage locale.
+  Future<void> _editHistory(List<String> Function(List<String>) edit) async {
     final shopSlug = _shopSlug;
     if (shopSlug == null) return;
-    final history = state.history.where((value) => value != query).toList();
-    state = state.copyWith(history: history);
-    await ref.read(searchHistoryStoreProvider).write(shopSlug, history);
+    final scope = _historyScope;
+    await _historyReady;
+    // Non sostituire lo storico su disco con una lista parziale.
+    if (scope != _historyScope ||
+        state.historyStatus == SearchHistoryStatus.readFailed) {
+      return;
+    }
+    final next = edit(state.history);
+    state = state.copyWith(
+      history: next,
+      historyStatus: SearchHistoryStatus.ready,
+    );
+    final store = ref.read(searchHistoryStoreProvider);
+    // Anche la cancellazione deve arrivare dopo un salvataggio già partito.
+    _writes = _writes.then((_) async {
+      try {
+        await store.write(shopSlug, next);
+      } on Exception {
+        if (scope == _historyScope && identical(state.history, next)) {
+          state = state.copyWith(
+            historyStatus: SearchHistoryStatus.writeFailed,
+          );
+        }
+      }
+    });
+    await _writes;
   }
 
-  Future<void> clear() async {
-    final shopSlug = _shopSlug;
-    if (shopSlug == null) return;
-    state = state.copyWith(history: const []);
-    await ref.read(searchHistoryStoreProvider).write(shopSlug, const []);
-  }
-
-  Future<void> _loadHistory(String? shopSlug, int generation) async {
-    if (shopSlug == null) return;
-    final values = await ref.read(searchHistoryStoreProvider).read(shopSlug);
-    if (generation == _requestGeneration) {
-      state = state.copyWith(history: values);
+  Future<void> _loadHistory(String? shopSlug, int scope) async {
+    if (shopSlug == null || scope != _historyScope) return;
+    try {
+      final values = await ref.read(searchHistoryStoreProvider).read(shopSlug);
+      if (scope == _historyScope) state = state.copyWith(history: values);
+    } on Exception {
+      if (scope == _historyScope) {
+        state = state.copyWith(historyStatus: SearchHistoryStatus.readFailed);
+      }
     }
   }
 }

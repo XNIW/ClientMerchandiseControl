@@ -18,6 +18,35 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../storefront/storefront_test_fixture.dart';
 
 void main() {
+  test('il cambio negozio scarta anche una Home ancora in volo', () async {
+    final old = Completer<StorefrontHomeData>();
+    final repository = _QueuedRepository()
+      ..responses.addAll([
+        () => old.future,
+        () => Future.error(
+          const StorefrontFailure(
+            StorefrontFailureKind.offline,
+            code: 'offline',
+          ),
+        ),
+      ]);
+    final container = _container(repository);
+    addTearDown(container.dispose);
+    container.read(homeControllerProvider);
+    await Future<void>.delayed(Duration.zero);
+    container.read(_shop.notifier).state = 'storefront-other';
+    container.read(homeControllerProvider);
+    old.complete(validStorefrontHomeData());
+    await Future<void>.delayed(Duration.zero);
+    expect(repository.calls, 2);
+    expect(repository.cancellations.first.isCancelled, isTrue);
+    expect(
+      container.read(homeControllerProvider).status,
+      HomeLoadStatus.offline,
+    );
+    expect(container.read(homeControllerProvider).data, isNull);
+  });
+
   test('carica Home guest e pubblica soltanto il risultato corrente', () async {
     final repository = _QueuedRepository();
     final first = Completer<StorefrontHomeData>();
@@ -308,20 +337,22 @@ void main() {
   );
 }
 
+final _shop = StateProvider((_) => 'storefront-test');
+
 ProviderContainer _container(
   StorefrontRepository repository, {
   StorefrontCacheRepository cache = const DisabledStorefrontCacheRepository(),
 }) {
   return ProviderContainer(
     overrides: [
-      appConfigProvider.overrideWithValue(
-        AppConfig.fromValues(
+      appConfigProvider.overrideWith(
+        (ref) => AppConfig.fromValues(
           appEnvironment: 'staging',
           supabaseUrl: 'https://staging.example.invalid',
           supabasePublishableKey: 'sb_publishable_staging',
           authRedirectUri: AppConfig.allowedAuthRedirectUri,
           googleAuthEnabled: 'false',
-          storefrontShopSlug: 'storefront-test',
+          storefrontShopSlug: ref.watch(_shop),
         ),
       ),
       backendReadinessRepositoryProvider.overrideWithValue(

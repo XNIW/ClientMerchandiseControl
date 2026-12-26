@@ -13,6 +13,49 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../support/commerce_surface_fixtures.dart';
 
 void main() {
+  testWidgets('inbox in errore offre retry raggiungibile a 320x568 al 200%', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final fixture = Task054VisualFixtures(state: Task054VisualState.error);
+    await tester.pumpWidget(
+      fixture.wrap(
+        MaterialApp(
+          locale: const Locale('es', 'CL'),
+          theme: AppTheme.light(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: const CustomerNotificationInboxScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(CustomerNotificationInboxScreen)),
+    );
+    expect(find.text(l10n.notificationsEmptyTitle), findsNothing);
+    final retry = find.text(l10n.deliveryContextRetry);
+    await tester.ensureVisible(retry);
+    await tester.pumpAndSettle();
+    expect(retry.hitTestable(), findsOneWidget);
+    fixture.inbox.state = Task054VisualState.loaded;
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.customerAccountUnavailable), findsNothing);
+    expect(
+      find.byKey(const ValueKey('notifications-unread-only')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'mark-all disabilitato in categoria loading, riabilitato dopo pagina',
     (tester) async {

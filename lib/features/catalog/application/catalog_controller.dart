@@ -13,6 +13,7 @@ import '../../storefront/cache/storefront_cache_repository.dart';
 import '../../storefront/domain/storefront_failure.dart';
 import '../../storefront/domain/storefront_models.dart';
 import '../../storefront/domain/storefront_repository.dart';
+import 'search_assist_controller.dart';
 
 const _criteriaUnset = Object();
 
@@ -80,12 +81,14 @@ class CatalogController extends Notifier<CatalogState> {
 
   StorefrontRequestCancellation? _cancellation;
   AppScheduledTask? _searchTimer;
+  DateTime? _liveSearchAt;
   var _generation = 0;
   var _disposed = false;
 
   @override
   CatalogState build() {
     _disposed = false;
+    ref.watch(appConfigProvider.select((config) => config.storefrontShopSlug));
     final readiness = ref.read(backendReadinessControllerProvider);
     ref.listen(
       backendReadinessControllerProvider,
@@ -131,6 +134,10 @@ class CatalogController extends Notifier<CatalogState> {
     if (!RegExp(r'^[a-z0-9][a-z0-9-]{1,62}$').hasMatch(categorySlug)) {
       return Future<void>.value();
     }
+    // Home e link aprono l'intera categoria, anche sul tab già montato.
+    if (ref.exists(searchAssistControllerProvider)) {
+      ref.read(searchAssistControllerProvider.notifier).queryChanged('');
+    }
     final readiness = ref.read(backendReadinessControllerProvider);
     final criteria = _CatalogCriteria(categorySlug: categorySlug);
     if (readiness == BackendReadinessState.ready ||
@@ -149,6 +156,10 @@ class CatalogController extends Notifier<CatalogState> {
 
   void updateSearchQuery(String rawQuery) {
     final query = _normalizeQuery(rawQuery);
+    if (query == state.searchQuery &&
+        (_searchTimer?.isActive == true || _canReuseSearch())) {
+      return;
+    }
     _searchTimer?.cancel();
     if (query.length < 2) {
       if (state.searchQuery != null) {
@@ -179,6 +190,11 @@ class CatalogController extends Notifier<CatalogState> {
   Future<void> submitSearch(String rawQuery) {
     final query = _normalizeQuery(rawQuery);
     if (query.length < 2) return clearSearch();
+    if (query == state.searchQuery &&
+        _searchTimer?.isActive != true &&
+        _canReuseSearch()) {
+      return Future<void>.value();
+    }
     _searchTimer?.cancel();
     return _loadFirstPage(
       criteria: _CatalogCriteria(
@@ -190,6 +206,24 @@ class CatalogController extends Notifier<CatalogState> {
       ),
       reloadCategories: false,
     );
+  }
+
+  bool _canReuseSearch() {
+    if (state.isRefreshing || state.isLoadingMore) return true;
+    if (state.status == CatalogLoadStatus.loading) {
+      return _cancellation?.isCancelled == false;
+    }
+    final loadedAt = _liveSearchAt;
+    if (loadedAt == null ||
+        state.isFromCache ||
+        state.isStale ||
+        state.failure != null ||
+        (state.status != CatalogLoadStatus.data &&
+            state.status != CatalogLoadStatus.empty)) {
+      return false;
+    }
+    final age = ref.read(appClockProvider)().difference(loadedAt);
+    return !age.isNegative && age <= storefrontCacheFreshTtl;
   }
 
   Future<void> clearSearch() {
@@ -393,10 +427,11 @@ class CatalogController extends Notifier<CatalogState> {
 
   CatalogState _initialState(BackendReadinessState readiness) {
     const criteria = _CatalogCriteria();
+    final generation = _generation;
     if (readiness == BackendReadinessState.ready ||
         readiness == BackendReadinessState.offline) {
       scheduleMicrotask(() {
-        if (!_disposed) {
+        if (!_disposed && generation == _generation) {
           final effectiveCriteria = _criteriaFromState();
           unawaited(
             _loadFirstPage(
@@ -488,6 +523,7 @@ class CatalogController extends Notifier<CatalogState> {
     bool cacheOnly = false,
   }) async {
     _searchTimer?.cancel();
+    _liveSearchAt = null;
     final config = ref.read(appConfigProvider);
     final shopSlug = config.storefrontShopSlug;
     if (_disposed || shopSlug == null) {
@@ -586,6 +622,7 @@ class CatalogController extends Notifier<CatalogState> {
         cachedApplied = false;
       }
     }
+    if (_isStale(generation, cancellation)) return;
     if (cacheOnly) {
       if (!cachedApplied) {
         state = CatalogState(
@@ -602,7 +639,8 @@ class CatalogController extends Notifier<CatalogState> {
     }
     try {
       final repository = ref.read(storefrontRepositoryProvider);
-      final categoriesOperation = reloadCategories
+      final previousVersion = previous.catalogVersion;
+      final categoriesOperation = reloadCategories || previousVersion == null
           ? repository.fetchCategories(
               shopSlug: shopSlug,
               cursor: null,
@@ -611,7 +649,7 @@ class CatalogController extends Notifier<CatalogState> {
             )
           : Future.value(
               StorefrontCategoriesPage(
-                catalogVersion: previous.catalogVersion ?? 0,
+                catalogVersion: previousVersion,
                 categories: previous.categories,
                 nextCursor: null,
               ),
@@ -656,9 +694,12 @@ class CatalogController extends Notifier<CatalogState> {
         categoriesPage: categoriesPage,
         page: page,
         criteria: criteria,
-        writeCategories: reloadCategories,
+        writeCategories: reloadCategories || previousVersion == null,
       );
       if (_isStale(generation, cancellation)) return;
+      if (criteria.searchQuery != null) {
+        _liveSearchAt = ref.read(appClockProvider)();
+      }
       state = CatalogState(
         status: page.items.isEmpty
             ? CatalogLoadStatus.empty

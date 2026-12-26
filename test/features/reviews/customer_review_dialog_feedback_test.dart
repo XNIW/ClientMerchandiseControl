@@ -117,6 +117,12 @@ void main() {
     expect(find.byType(AlertDialog), findsNothing);
     expect(find.text(l10n.reviewsLoadFailure), findsOneWidget);
     expect(repository.attempts, hasLength(1));
+    repository.failReadback = false;
+    await _tap(tester, find.text(l10n.backendRetry));
+    await tester.pumpAndSettle();
+    expect(repository.listCalls, 3);
+    expect(repository.attempts, hasLength(1));
+    expect(find.text(l10n.reviewsLoadFailure), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

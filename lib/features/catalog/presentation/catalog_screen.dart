@@ -10,6 +10,7 @@ import '../../../app/design_system/tokens/app_spacing.dart';
 import '../../../app/design_system/widgets/storefront_cache_status.dart';
 import '../../../app/design_system/widgets/storefront_empty_state.dart';
 import '../../../app/design_system/widgets/storefront_skeleton.dart';
+import '../../../app/design_system/widgets/storefront_status_banner.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../home/presentation/storefront_product_card.dart';
 import '../../storefront/domain/storefront_failure.dart';
@@ -92,17 +93,17 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
     await ref.read(catalogControllerProvider.notifier).clearSearch();
   }
 
-  Future<void> _submitSearch(String query) async {
-    await ref.read(searchAssistControllerProvider.notifier).submit(query);
-    await ref.read(catalogControllerProvider.notifier).submitSearch(query);
+  void _submitSearch(String query) {
     _searchFocusNode.unfocus();
+    unawaited(ref.read(catalogControllerProvider.notifier).submitSearch(query));
+    unawaited(ref.read(searchAssistControllerProvider.notifier).submit(query));
   }
 
-  Future<void> _selectSearchAssist(String query) async {
+  void _selectSearchAssist(String query) {
     _searchController
       ..text = query
       ..selection = TextSelection.collapsed(offset: query.length);
-    await _submitSearch(query);
+    _submitSearch(query);
   }
 
   Future<void> _showMobileFilters() {
@@ -155,6 +156,15 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
   Widget build(BuildContext context) {
     final state = ref.watch(catalogControllerProvider);
     final searchAssist = ref.watch(searchAssistControllerProvider);
+    ref.listen(searchAssistControllerProvider.select((state) => state.query), (
+      _,
+      query,
+    ) {
+      if (query.isEmpty && _searchController.text.trim().isNotEmpty) {
+        _searchFocusNode.unfocus();
+        _searchController.clear();
+      }
+    });
     final l10n = AppLocalizations.of(context);
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -216,11 +226,36 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                           .read(searchAssistControllerProvider.notifier)
                           .queryChanged(query);
                     },
-                    onSubmitted: (query) => unawaited(_submitSearch(query)),
+                    onSubmitted: _submitSearch,
                     onClear: () => unawaited(_clearSearch()),
                   ),
                 ),
               ),
+              if (searchAssist.historyStatus != SearchHistoryStatus.ready)
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPadding,
+                    0,
+                    horizontalPadding,
+                    AppSpacing.md,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: StorefrontStatusBanner(
+                      message:
+                          searchAssist.historyStatus ==
+                              SearchHistoryStatus.readFailed
+                          ? l10n.searchHistoryLoadFailed
+                          : l10n.searchHistorySaveFailed,
+                      icon: Icons.history,
+                      actionLabel: l10n.backendRetry,
+                      onAction: () => unawaited(
+                        ref
+                            .read(searchAssistControllerProvider.notifier)
+                            .retryHistory(),
+                      ),
+                    ),
+                  ),
+                ),
               if (_searchFocusNode.hasFocus)
                 SliverPadding(
                   padding: EdgeInsets.fromLTRB(
@@ -232,8 +267,7 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
                   sliver: SliverToBoxAdapter(
                     child: _SearchAssistPanel(
                       state: searchAssist,
-                      onSelected: (query) =>
-                          unawaited(_selectSearchAssist(query)),
+                      onSelected: _selectSearchAssist,
                       onRemove: (query) => unawaited(
                         ref
                             .read(searchAssistControllerProvider.notifier)

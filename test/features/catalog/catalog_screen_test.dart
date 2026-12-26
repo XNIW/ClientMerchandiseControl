@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:client_merchandise_control/app/client_merchandise_control_app.dart';
 import 'package:client_merchandise_control/app/theme/app_theme.dart';
 import 'package:client_merchandise_control/core/backend/backend_health_service.dart';
 import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
@@ -7,19 +8,243 @@ import 'package:client_merchandise_control/core/backend/backend_readiness_reposi
 import 'package:client_merchandise_control/core/backend/backend_readiness_state.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/features/catalog/application/catalog_controller.dart';
+import 'package:client_merchandise_control/features/catalog/application/search_assist_controller.dart';
+import 'package:client_merchandise_control/features/catalog/domain/search_assist_repository.dart';
 import 'package:client_merchandise_control/features/catalog/presentation/catalog_screen.dart';
 import 'package:client_merchandise_control/features/home/presentation/storefront_product_card.dart';
 import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
+import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_database.dart';
 import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_repository.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_failure.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_models.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_repository.dart';
 import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../support/commerce_surface_fixtures.dart';
+import '../../support/storefront_surface_fixtures.dart';
+import '../storefront/storefront_test_fixture.dart';
+
 void main() {
+  testWidgets('cronologia illeggibile mostra retry e non sovrascrive i dati', (
+    tester,
+  ) async {
+    final storefront = _CatalogRepository();
+    final history = _SlowHistory()
+      ..readFailure = true
+      ..previous = ['chocolate'];
+    await tester.pumpWidget(
+      _catalogApp(storefront: storefront, history: history),
+    );
+    await tester.pumpAndSettle();
+    final strings = _l10n(tester);
+    expect(find.text(strings.searchHistoryLoadFailed), findsOneWidget);
+    final search = find.byKey(const ValueKey('catalog-search'));
+    await tester.enterText(search, 'café');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(history.writes, isEmpty);
+    expect(storefront.searchCalls, hasLength(1));
+    history.readFailure = false;
+    await tester.tap(find.text(strings.backendRetry));
+    await tester.pumpAndSettle();
+    expect(find.text(strings.searchHistoryLoadFailed), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('catalog-search-clear')));
+    await tester.pumpAndSettle();
+    await tester.tap(search);
+    await tester.pumpAndSettle();
+    expect(find.text('chocolate'), findsOneWidget);
+  });
+
+  testWidgets(
+    'Home apre la categoria a freddo e sostituisce la ricerca precedente',
+    (tester) async {
+      final storefront = _CatalogRepository();
+      await tester.pumpWidget(_storefrontApp(storefront));
+      await tester.pumpAndSettle();
+      final category = find.byKey(const ValueKey('home-category-bebidas'));
+      Future<void> openCategory() async {
+        await tester.ensureVisible(category);
+        await tester.pumpAndSettle();
+        await tester.tap(category);
+        await tester.pumpAndSettle();
+        expect(storefront.catalogCalls.last.categorySlug, 'bebidas');
+        expect(
+          tester
+              .widget<ChoiceChip>(
+                find.byKey(const ValueKey('catalog-category-bebidas')),
+              )
+              .selected,
+          isTrue,
+        );
+      }
+
+      await openCategory();
+      expect(storefront.catalogCalls, hasLength(1));
+      final search = find.byKey(const ValueKey('catalog-search'));
+      await tester.enterText(search, 'café');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.text('Café encontrado'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('nav-home')).first);
+      await tester.pumpAndSettle();
+      await openCategory();
+      expect(tester.widget<SearchBar>(search).controller!.text, isEmpty);
+      expect(find.text('Producto 1'), findsOneWidget);
+      await tester.tap(search);
+      await tester.pumpAndSettle();
+      expect(find.text('café'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'rete lenta, due pagine e ritorno dal dettaglio conservano la posizione',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final storefront = _CatalogRepository(
+        paginated: true,
+        latency: const Duration(milliseconds: 600),
+      );
+      await tester.pumpWidget(_storefrontApp(storefront));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('home-search')));
+      final start = tester.binding.clock.now();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 599));
+      expect(find.byKey(const ValueKey('catalog-loading')), findsOneWidget);
+      expect(find.text('Producto 1'), findsNothing);
+      await tester.pump(const Duration(milliseconds: 1));
+      await tester.pump();
+      expect(find.text('Producto 1'), findsOneWidget);
+      final firstContent = tester.binding.clock.now().difference(start);
+      expect(storefront.catalogCalls, hasLength(1));
+      final scroll = find.byKey(const PageStorageKey<String>('catalog-scroll'));
+      await tester.drag(scroll, const Offset(0, -12000));
+      await tester.pumpAndSettle();
+      expect(storefront.catalogCalls.map((call) => call.cursor), [
+        null,
+        _cursor,
+      ]);
+      final card = find.byKey(ValueKey('open-product-${_product(25).id}'));
+      await tester.ensureVisible(card);
+      await tester.pumpAndSettle();
+      double offset() =>
+          tester.widget<CustomScrollView>(scroll).controller!.offset;
+      final before = offset();
+      expect(before, greaterThan(0));
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(ValueKey('add-to-cart-${_product(25).id}')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(offset(), closeTo(before, 0.1));
+      expect(storefront.catalogCalls, hasLength(2));
+      debugPrint(
+        'CATALOG_UI host_widget fake_ms=${firstContent.inMilliseconds} items=25 requests=${storefront.catalogCalls.length} scroll_delta=${offset() - before}',
+      );
+    },
+  );
+
+  testWidgets('Invio durante la ricerca non riavvia una richiesta lenta', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final storefront = _CatalogRepository(
+      paginated: true,
+      latency: const Duration(milliseconds: 600),
+    );
+    await tester.pumpWidget(
+      _catalogApp(
+        storefront: storefront,
+        history: Task054SearchFixture(Task054StorefrontState.loaded),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pumpAndSettle();
+    expect(find.text('Producto 1'), findsOneWidget);
+    final search = find.byKey(const ValueKey('catalog-search'));
+    await tester.enterText(search, 'café');
+    final start = tester.binding.clock.now();
+    await tester.pump(CatalogController.searchDebounce);
+    expect(storefront.searchCalls, hasLength(1));
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    final result = find.text('Café encontrado');
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pump();
+    expect(result, findsOneWidget);
+    final elapsed = tester.binding.clock.now().difference(start);
+    debugPrint(
+      'CATALOG_SEARCH host_widget fake_ms=${elapsed.inMilliseconds} requests=${storefront.searchCalls.length}',
+    );
+    expect(storefront.searchCalls, hasLength(1));
+    expect(elapsed, const Duration(milliseconds: 900));
+  });
+
+  testWidgets(
+    'submit parte subito anche con cronologia lenta e non ripristina la query precedente',
+    (tester) async {
+      final storefront = _CatalogRepository();
+      final history = _SlowHistory();
+      await tester.pumpWidget(
+        _catalogApp(storefront: storefront, history: history),
+      );
+      await tester.pumpAndSettle();
+      final search = find.byKey(const ValueKey('catalog-search'));
+      await tester.enterText(search, 'café');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+      expect(storefront.searchCalls.map((call) => call.query), ['café']);
+      expect(tester.widget<SearchBar>(search).focusNode!.hasFocus, isFalse);
+      await tester.enterText(search, 'té');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+      history.pending.complete();
+      await tester.pumpAndSettle();
+      expect(storefront.searchCalls.map((call) => call.query), ['café', 'té']);
+      expect(history.writes.last, ['té', 'café']);
+    },
+  );
+
+  testWidgets('errore cronologia offre retry senza ripetere la ricerca', (
+    tester,
+  ) async {
+    final storefront = _CatalogRepository();
+    final history = _SlowHistory();
+    await tester.pumpWidget(
+      _catalogApp(storefront: storefront, history: history),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('catalog-search')),
+      'café',
+    );
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    history.pending.completeError(Exception('storage unavailable'));
+    await tester.pumpAndSettle();
+    final strings = _l10n(tester);
+    expect(find.text(strings.searchHistorySaveFailed), findsOneWidget);
+    await tester.tap(find.text(strings.backendRetry));
+    await tester.pumpAndSettle();
+    expect(find.text(strings.searchHistorySaveFailed), findsNothing);
+    expect(history.writes, [
+      ['café'],
+      ['café'],
+    ]);
+    expect(storefront.searchCalls, hasLength(1));
+    expect(find.text('Café encontrado'), findsOneWidget);
+  });
+
   testWidgets('mostra categorie, griglia reale, prezzi CLP e search attiva', (
     tester,
   ) async {
@@ -490,14 +715,55 @@ void main() {
   });
 }
 
+final class _SlowHistory implements SearchHistoryStore {
+  final pending = Completer<void>();
+  final writes = <List<String>>[];
+  bool readFailure = false;
+  List<String> previous = [];
+  @override
+  Future<List<String>> read(String shopSlug) async {
+    if (readFailure) throw Exception('storage unavailable');
+    return previous;
+  }
+
+  @override
+  Future<void> write(String shopSlug, List<String> values) async {
+    writes.add(values);
+    if (writes.length == 1) await pending.future;
+  }
+}
+
+Widget _storefrontApp(_CatalogRepository storefront) {
+  final search = Task054SearchFixture(Task054StorefrontState.loaded);
+  final database = StorefrontCacheDatabase(NativeDatabase.memory());
+  addTearDown(database.close);
+  return Task054VisualFixtures(authenticated: false).wrap(
+    const ClientMerchandiseControlApp(locale: Locale('es', 'CL')),
+    additionalOverrides: [
+      backendReadinessRepositoryProvider.overrideWithValue(
+        const Task054ReadyRepository(),
+      ),
+      storefrontCacheDatabaseProvider.overrideWithValue(database),
+      storefrontRepositoryProvider.overrideWithValue(storefront),
+      storefrontCacheRepositoryProvider.overrideWithValue(
+        const DisabledStorefrontCacheRepository(),
+      ),
+      searchAssistRepositoryProvider.overrideWithValue(search),
+      searchHistoryStoreProvider.overrideWithValue(search),
+    ],
+  );
+}
+
 Widget _catalogApp({
   required StorefrontRepository storefront,
+  SearchHistoryStore? history,
   BackendReadinessRepository? readiness,
   Locale locale = const Locale('es', 'CL'),
   ThemeMode themeMode = ThemeMode.light,
   TextScaler textScaler = TextScaler.noScaling,
 }) => ProviderScope(
   overrides: [
+    if (history != null) searchHistoryStoreProvider.overrideWithValue(history),
     appConfigProvider.overrideWithValue(_stagingConfig()),
     backendReadinessRepositoryProvider.overrideWithValue(
       readiness ??
@@ -703,12 +969,14 @@ typedef _SearchCall = ({
 
 final class _CatalogRepository implements StorefrontRepository {
   _CatalogRepository({
+    this.latency = Duration.zero,
     this.paginated = false,
     this.failSecondPageOnce = false,
     this.withImage = false,
   });
 
   final bool paginated;
+  final Duration latency;
   final bool failSecondPageOnce;
   final bool withImage;
   var _secondPageFailures = 0;
@@ -750,6 +1018,7 @@ final class _CatalogRepository implements StorefrontRepository {
       discounted: discounted,
       sort: sort,
     ));
+    if (latency != Duration.zero) await Future<void>.delayed(latency);
     if (cursor == _cursor && failSecondPageOnce && _secondPageFailures++ == 0) {
       throw const StorefrontFailure(
         StorefrontFailureKind.timeout,
@@ -779,14 +1048,14 @@ final class _CatalogRepository implements StorefrontRepository {
   Future<StorefrontHomeData> fetchHome({
     required String shopSlug,
     required StorefrontRequestCancellation cancellation,
-  }) => throw UnsupportedError('fetchHome is outside this test');
+  }) async => validStorefrontHomeData();
 
   @override
   Future<StorefrontProductSummary> fetchProductDetail({
     required String shopSlug,
     required String publicationId,
     required StorefrontRequestCancellation cancellation,
-  }) => throw UnsupportedError('fetchProductDetail is outside this test');
+  }) async => _product(int.parse(publicationId.split('-').last));
 
   @override
   Future<StorefrontSearchPage> fetchSearch({
@@ -803,6 +1072,7 @@ final class _CatalogRepository implements StorefrontRepository {
       limit: limit,
       categorySlug: categorySlug,
     ));
+    if (latency != Duration.zero) await Future<void>.delayed(latency);
     return StorefrontSearchPage(
       catalogVersion: 7,
       query: query,

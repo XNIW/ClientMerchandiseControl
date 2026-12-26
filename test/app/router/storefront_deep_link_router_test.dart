@@ -21,10 +21,12 @@ import 'package:client_merchandise_control/features/customer_notifications/domai
 import 'package:client_merchandise_control/features/orders/application/customer_order_providers.dart';
 import 'package:client_merchandise_control/features/orders/domain/customer_order_repository.dart';
 import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
+import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_database.dart';
 import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_repository.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_models.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_repository.dart';
 import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +34,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../features/storefront/storefront_test_fixture.dart';
 import '../../features/orders/customer_order_test_support.dart';
+import '../../support/commerce_surface_fixtures.dart';
 
 const _publicationId = '50000000-0000-4000-8000-000000000001';
 const _productLink =
@@ -54,6 +57,76 @@ const _notificationLinkB =
     'storefront-test/notification/$_notificationRouteB';
 
 void main() {
+  testWidgets(
+    'prodotto da link freddo torna al catalogo, da push alla sorgente',
+    (tester) async {
+      final gateway = _FakeAppLinksGateway(initial: Uri.parse(_productLink));
+      final source = AppLinksAuthCallbackSource(gateway: gateway);
+      final container = _container(source);
+      addTearDown(() async {
+        container.dispose();
+        await source.dispose();
+        await gateway.dispose();
+      });
+      final router = container.read(appRouterProvider);
+      await tester.pumpWidget(_app(container, router));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.path, AppRoutes.productLocation(_publicationId));
+      expect(router.canPop(), isFalse);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.path, AppRoutes.catalogLocation);
+      router.go(AppRoutes.homeLocation);
+      await tester.pumpAndSettle();
+      unawaited(router.push<void>(AppRoutes.productLocation(_publicationId)));
+      await tester.pumpAndSettle();
+      expect(router.canPop(), isTrue);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.path, AppRoutes.homeLocation);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'inbox ripresa dopo accesso guest permette di tornare ad account',
+    (tester) async {
+      final gateway = _FakeAppLinksGateway();
+      final source = AppLinksAuthCallbackSource(gateway: gateway);
+      final auth = _RouterAuthRepository();
+      final container = _container(
+        source,
+        authRepository: auth,
+        googleAuthEnabled: true,
+        notificationRepository: _NotificationRepository(),
+      );
+      addTearDown(() async {
+        container.dispose();
+        await source.dispose();
+        await gateway.dispose();
+        await auth.dispose();
+      });
+      final router = container.read(appRouterProvider);
+      await tester.pumpWidget(_app(container, router));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.path, AppRoutes.homeLocation);
+      await tester.tap(find.byKey(const ValueKey('home-notifications')));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.path, AppRoutes.accountLocation);
+      await tester.tap(find.byKey(const ValueKey('account-google-button')));
+      await tester.pump();
+      gateway.emit(Uri.parse('${AppConfig.allowedAuthRedirectUri}?code=inbox'));
+      await tester.pumpAndSettle();
+      expect(auth.exchangeCalls, 1);
+      expect(router.state.uri.path, AppRoutes.notificationsLocation);
+      expect(router.canPop(), isFalse);
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      expect(router.state.uri.path, AppRoutes.accountLocation);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'cold prodotto e warm categoria condividono un solo source nativo',
     (tester) async {
@@ -308,6 +381,11 @@ ProviderContainer _container(
     storefrontCacheRepositoryProvider.overrideWithValue(
       const DisabledStorefrontCacheRepository(),
     ),
+    storefrontCacheDatabaseProvider.overrideWith((ref) {
+      final database = StorefrontCacheDatabase(NativeDatabase.memory());
+      ref.onDispose(database.close);
+      return database;
+    }),
     customerOrderRepositoryProvider.overrideWithValue(
       customerOrderRepository ?? FakeCustomerOrderRepository(),
     ),
@@ -318,6 +396,10 @@ ProviderContainer _container(
     if (notificationRepository != null)
       customerNotificationRepositoryProvider.overrideWithValue(
         notificationRepository,
+      ),
+    if (notificationRepository != null)
+      customerNotificationCacheProvider.overrideWithValue(
+        Task054NotificationCache(),
       ),
   ],
 );

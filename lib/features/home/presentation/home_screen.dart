@@ -91,7 +91,9 @@ class HomeScreen extends ConsumerWidget {
         homeState.status == HomeLoadStatus.empty;
     void openCatalog() => context.go(AppRoutes.catalogLocation);
     void openCategory(String categorySlug) {
-      ref.read(catalogControllerProvider.notifier).selectCategory(categorySlug);
+      ref
+          .read(catalogControllerProvider.notifier)
+          .openCategoryFromDeepLink(categorySlug);
       context.go(AppRoutes.catalogLocation);
     }
 

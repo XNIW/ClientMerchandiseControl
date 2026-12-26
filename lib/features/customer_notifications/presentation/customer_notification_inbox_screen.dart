@@ -27,7 +27,13 @@ class CustomerNotificationInboxScreen extends ConsumerWidget {
       appBar: AppBar(
         toolbarHeight:
             kToolbarHeight * MediaQuery.textScalerOf(context).scale(20) / 20,
+        titleSpacing: 0,
         title: Text(l10n.notificationsTitle, maxLines: 2),
+        leading: BackButton(
+          onPressed: () => context.canPop()
+              ? context.pop()
+              : context.go(AppRoutes.accountLocation),
+        ),
         actions: [
           IconButton(
             tooltip: l10n.notificationsMarkAllRead,
@@ -52,12 +58,14 @@ class CustomerNotificationInboxScreen extends ConsumerWidget {
         CustomerNotificationInboxStatus.loading when state.items.isEmpty =>
           const Center(child: CircularProgressIndicator()),
         CustomerNotificationInboxStatus.failure when state.items.isEmpty =>
-          StorefrontEmptyState(
-            icon: Icons.cloud_off_outlined,
-            title: l10n.notificationsTitle,
-            message: l10n.customerAccountUnavailable,
-            actionLabel: l10n.deliveryContextRetry,
-            onAction: controller.refresh,
+          SingleChildScrollView(
+            child: StorefrontEmptyState(
+              icon: Icons.cloud_off_outlined,
+              title: l10n.notificationsTitle,
+              message: l10n.customerAccountUnavailable,
+              actionLabel: l10n.deliveryContextRetry,
+              onAction: controller.refresh,
+            ),
           ),
         _ => _InboxBody(state: state),
       },

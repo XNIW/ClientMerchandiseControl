@@ -2127,6 +2127,34 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get searchHistoryLoadFailed => 'Recent searches could not be loaded.';
+
+  @override
+  String get searchHistorySaveFailed =>
+      'Changes to recent searches could not be saved.';
+
+  @override
+  String get reviewsEligibleEmpty =>
+      'You have no products waiting for a review.';
+
+  @override
+  String get reviewsMineEmpty => 'You haven’t submitted any reviews yet.';
+
+  @override
+  String get afterSalesNoEligibleItems =>
+      'No items in this order are eligible for a new support request.';
+
+  @override
+  String get checkoutCheckOrder => 'Check my order';
+
+  @override
+  String get checkoutOrderUncertain =>
+      'We don’t know whether the store received your order. Check the result before placing another one.';
+
+  @override
+  String get checkoutViewReceipt => 'View confirmed order';
+
+  @override
   String get reviewsEmpty => 'There are no published reviews yet.';
 
   @override

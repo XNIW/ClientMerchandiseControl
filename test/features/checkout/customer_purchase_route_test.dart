@@ -8,6 +8,7 @@ import 'package:client_merchandise_control/features/checkout/domain/checkout_fai
 import 'package:client_merchandise_control/features/catalog/application/search_assist_controller.dart';
 import 'package:client_merchandise_control/features/checkout/application/checkout_providers.dart';
 import 'package:client_merchandise_control/features/checkout/domain/checkout_models.dart';
+import 'package:client_merchandise_control/features/checkout/domain/checkout_repository.dart';
 import 'package:client_merchandise_control/features/customer_notifications/application/customer_notification_providers.dart';
 import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_controller.dart';
 import 'package:client_merchandise_control/features/orders/domain/customer_order_models.dart';
@@ -29,6 +30,7 @@ import 'checkout_test_support.dart';
 
 enum _Scenario {
   conferma,
+  carrelloOfflineDopoConferma,
   offlinePrimaInvio,
   rispostaPersa,
   preventivoScaduto,
@@ -38,12 +40,25 @@ enum _Scenario {
   cambioAccount,
 }
 
-void main() {
+void main() => registerPurchaseTests();
+
+/// Le due invocazioni native condividono solo le preferenze isolate della prova.
+/// La seconda confronta il journal con la richiesta osservata dalla prima.
+abstract interface class PurchaseRestart {
+  CheckoutDraftStore get store;
+  Future<String?> previousRequest();
+  Future<void> beforeReply(String request);
+  Future<void> recordRequest(String request);
+  Future<void> clear();
+}
+
+void registerPurchaseTests({PurchaseRestart? restart}) {
   if (TestWidgetsFlutterBinding.ensureInitialized()
       is AutomatedTestWidgetsFlutterBinding) {
     setUpAll(loadClientHostVisualFonts);
   }
   for (final scenario in _Scenario.values) {
+    if (restart != null && scenario != _Scenario.rispostaPersa) continue;
     testWidgets(
       'Home → ricerca → acquisto → cronologia e dettaglio • ${scenario.name}',
       (tester) async {
@@ -95,7 +110,22 @@ void main() {
               ),
             ),
           );
-        final draftStore = MemoryCheckoutDraftStore();
+        final draftStore = restart?.store ?? MemoryCheckoutDraftStore();
+        Future<CheckoutLocalDraft?> readDraft() => draftStore.read(
+          ownerSubjectId: routeFixtureOwnerA,
+          shopSlug: orderTestShop,
+        );
+        final previousRequest = await restart?.previousRequest();
+        if (restart != null && previousRequest == null) {
+          expect(await readDraft(), isNull);
+        }
+        if (previousRequest != null) {
+          expect(
+            (await readDraft())?.pendingOperation?.kind,
+            CheckoutPendingOperationKind.order,
+          );
+          cart.current = snapshot(version: 8);
+        }
         final committed = <String>{};
         final lost = scenario == _Scenario.rispostaPersa;
         final expiredOnReplay = scenario == _Scenario.scadutoAlRecupero;
@@ -124,7 +154,7 @@ void main() {
             ),
           )
           ..orderOutcomes.addAll([
-            if (lost)
+            if (lost && previousRequest == null)
               const CheckoutRepositoryException(CheckoutFailureKind.unexpected),
             if (offline)
               const CheckoutRepositoryException(CheckoutFailureKind.offline),
@@ -141,6 +171,17 @@ void main() {
                 idempotent: lost,
               ),
           ]);
+        String requestSignature() {
+          final request = checkout.orderRequests.single;
+          return [
+            request.key,
+            request.quoteId,
+            request.version,
+            request.paymentMethod.name,
+            checkout.orderCartVersions.single,
+          ].join('|');
+        }
+
         checkout.beforeOrderResponse = () async {
           if (expired ||
               expiredOnReplay ||
@@ -148,7 +189,17 @@ void main() {
             return;
           }
           committed.add(checkout.orderRequests.last.key);
+          if (restart != null && previousRequest == null) {
+            expect(
+              (await readDraft())?.pendingOperation?.idempotencyKey,
+              checkout.orderRequests.single.key,
+            );
+            await restart.beforeReply(requestSignature());
+          }
           cart.current = snapshot(version: 8);
+          if (scenario == _Scenario.carrelloOfflineDopoConferma) {
+            cart.readFailure = CartFailureKind.offline;
+          }
           orders.listOutcomes.add(
             orderTestPage(
               orders: [
@@ -247,8 +298,52 @@ void main() {
           await tester.pumpAndSettle();
         }
 
+        Future<void> verifyReceipt() async {
+          expect(committed, hasLength(1));
+          expect(
+            find.descendant(
+              of: byKey('checkout-order-authoritative-total'),
+              matching: find.text(r'$2.400'),
+            ),
+            findsOneWidget,
+          );
+          expect(find.text(checkoutTestOrderCode), findsWidgets);
+          expect(find.textContaining('Tienda Centro'), findsWidgets);
+          expect((await readDraft())?.orderId, checkoutTestOrder);
+          await tap('checkout-order-continue');
+          expect(byKey('catalog-search'), findsOneWidget);
+          if (scenario == _Scenario.carrelloOfflineDopoConferma) {
+            expect((await readDraft())?.orderId, checkoutTestOrder);
+          }
+          await tap('nav-orders');
+          await tap('order-card-$checkoutTestOrder');
+          expect(orders.detailRequests.single.orderId, checkoutTestOrder);
+          expect(byKey('order-detail-header'), findsOneWidget);
+          expect(find.text(checkoutTestOrderCode), findsWidgets);
+          expect(find.textContaining('Tienda Centro'), findsWidgets);
+          expect(find.text(r'$2.400'), findsWidgets);
+        }
+
         await tester.pumpAndSettle();
         expect(transport.calls, contains('storefront_home_v1'));
+        if (previousRequest != null) {
+          session.auth.signIn(routeFixtureOwnerB);
+          await tester.pumpAndSettle();
+          await tap('nav-cart');
+          expect(byKey('cart-recover-order'), findsNothing);
+          expect(checkout.orderRequests, isEmpty);
+          session.auth.signIn(routeFixtureOwnerA);
+          await tester.pumpAndSettle();
+          expect(checkout.orderRequests, isEmpty);
+          await tap('cart-recover-order');
+          expect(requestSignature(), previousRequest);
+          expect(checkout.createRequests, isEmpty);
+          expect(checkout.confirmRequests, isEmpty);
+          await verifyReceipt();
+          expect(await readDraft(), isNull);
+          await restart!.clear();
+          return;
+        }
         if (scenario == _Scenario.erroreCarrello) {
           await tap('nav-cart');
           expect(find.text('Tu carrito está vacío'), findsNothing);
@@ -320,20 +415,24 @@ void main() {
             find.text('El resumen venció y debe validarse nuevamente.'),
             findsOneWidget,
           );
-          expect(draftStore.draft!.quoteId, isNull);
+          expect((await readDraft())!.quoteId, isNull);
           return;
         }
         if (offline || lost) {
           expect(committed, hasLength(lost ? 1 : 0));
           expect(tester.widget<FilledButton>(pay).onPressed, isNull);
           expect(
-            draftStore.draft!.pendingOperation!.idempotencyKey,
+            (await readDraft())!.pendingOperation!.idempotencyKey,
             checkout.orderRequests.single.key,
           );
           expect(
             find.textContaining('No sabemos si la tienda recibió tu pedido'),
             findsOneWidget,
           );
+          if (restart != null) {
+            await restart.recordRequest(requestSignature());
+            return;
+          }
           if (lost || expiredOnReplay || noContext) {
             if (expiredOnReplay) cart.current = snapshot(version: 8);
             // Ricostruzione dell'app e dei provider. Il processo rimane lo stesso.
@@ -352,7 +451,7 @@ void main() {
           expect(checkout.orderRequests.first, checkout.orderRequests.last);
           if (expiredOnReplay) {
             expect(committed, isEmpty);
-            expect(draftStore.draft!.pendingOperation, isNull);
+            expect((await readDraft())!.pendingOperation, isNull);
             expect(
               find.text('El resumen venció y debe validarse nuevamente.'),
               findsOneWidget,
@@ -362,24 +461,7 @@ void main() {
             return;
           }
         }
-        expect(committed, hasLength(1));
-        expect(
-          find.descendant(
-            of: byKey('checkout-order-authoritative-total'),
-            matching: find.text(r'$2.400'),
-          ),
-          findsOneWidget,
-        );
-        expect(find.text(checkoutTestOrderCode), findsWidgets);
-        expect(find.textContaining('Tienda Centro'), findsWidgets);
-        await tap('checkout-order-continue');
-        await tap('nav-orders');
-        await tap('order-card-$checkoutTestOrder');
-        expect(orders.detailRequests.single.orderId, checkoutTestOrder);
-        expect(byKey('order-detail-header'), findsOneWidget);
-        expect(find.text(checkoutTestOrderCode), findsWidgets);
-        expect(find.textContaining('Tienda Centro'), findsWidgets);
-        expect(find.text(r'$2.400'), findsWidgets);
+        await verifyReceipt();
       },
     );
   }

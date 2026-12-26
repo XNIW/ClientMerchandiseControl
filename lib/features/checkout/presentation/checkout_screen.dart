@@ -1072,7 +1072,9 @@ class _CheckoutActions extends ConsumerWidget {
         label: l10n.checkoutContinueShoppingAction,
         enabled: true,
         action: () async {
-          final prepared = await controller.prepareCheckoutFromCart();
+          final prepared = await controller.prepareCheckoutFromCart(
+            continueShopping: true,
+          );
           if (!context.mounted || !prepared) return;
           ScaffoldMessenger.of(context).clearSnackBars();
           context.go(AppRoutes.catalogLocation);

@@ -541,7 +541,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
   /// Prepara un ingresso dal carrello senza cancellarne le righe.
   /// Un ordine in attesa conserva il draft e apre il percorso di recupero.
   /// Una receipt locale viene chiusa soltanto dopo il clear scoped riuscito.
-  Future<bool> prepareCheckoutFromCart() async {
+  Future<bool> prepareCheckoutFromCart({bool continueShopping = false}) async {
     if (_disposed || _preparingCheckout) {
       return false;
     }
@@ -574,6 +574,14 @@ final class CheckoutController extends Notifier<CheckoutState> {
       return false;
     }
     if (_hasPendingOrder) {
+      return true;
+    }
+    // Se il refresh post-ordine è fallito, l'utente può comunque tornare al
+    // catalogo. Il carrello successivo potrà chiudere la ricevuta solo dopo
+    // una lettura valida e un clear riuscito nello stesso scope.
+    if (continueShopping &&
+        state.hasOrder &&
+        !usableCart(ref.read(checkoutCartStateProvider))) {
       return true;
     }
     // Non interferisce con una richiesta corrente; Checkout ne mostra l'esito.

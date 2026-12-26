@@ -202,6 +202,16 @@ prompt del 2026-08-01 e resta soggetta a checkpoint e review integrata reali.
 - **Stato release train**: OPERATIONAL_COMPLETION
 - **Review integrata**: BLOCKED — Quality finale e gate nativi/live distinti
 
+La [verifica del 26 dicembre 2026](docs/TASKS/EVIDENCE/TASK-054/verifica-client-2026-12-26.md)
+documenta il percorso di acquisto completo, il recupero fra due processi nativi
+con repository sintetici e le prove di catalogo e consegna. Per ripetere la
+prova senza backend su un emulatore o simulatore dedicato si può eseguire
+`flutter test integration_test/customer_purchase_route_test.dart -d <device>`.
+La CI push su `6dce9033` ha già eseguito il journal indirizzi iOS. I requisiti
+TEST, Maps e distribuzione sono nel [registro residui](docs/TASKS/EVIDENCE/TASK-054/residuals.md).
+
+### Storico di ottobre 2026
+
 Ripresa17ottobre: i due fix carrello e form ordine hanno regressioni e review
 source distinte. La CI canonica6dc39078074948 è FAIL6PASS/1FAIL: journal iOS
 seed terminal_gate/mask21, cleanupPASS; gli altri sei job PASS. Capture Android/iOS

@@ -9,6 +9,13 @@ Stato corrente nel [registro residui](residuals.md), prove nuove in
 [validation](validation.md#ripresa-operativa--candidato-successivo-a0990c80),
 [acceptance R01–R30](acceptance-revision.md), [recovery](backend-reconciliation.md).
 
+## Ripresa del 26 dicembre 2026
+
+[Percorsi, regressioni ed esiti](verifica-client-2026-12-26.md) su main.
+La diagnosi di ottobre rimane qui come evidenza storica. L’ultima CI iniziale
+su main ha eseguito il recupero Keychain iOS. I test di carrello e ordine
+fra processi hanno prerequisiti e ricevute separati.
+
 ## Diagnostica postTest17ottobre — dopo CI6dc
 
 CI39078074948 exact6dc,6jobPASS/1FAIL: iOSjournal seedFAIL1, terminal_gate/assertion

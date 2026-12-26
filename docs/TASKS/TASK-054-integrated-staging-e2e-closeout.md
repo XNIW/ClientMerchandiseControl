@@ -2510,3 +2510,40 @@ Pubblicare atomicamente questo source e osservare solo la CI automatica effettiv
 sul nuovo SHA: Quality, build e journal finali NOT_RUN al cutoff, nessun PASS6dc
 trasferito. Obiettivo del nuovo terminale è distinguere le origini postTest,
 non cancellare il FAIL6dc né i cleanup storici. Nessun altro run manuale previsto.
+
+
+## Decisione utente del 26 dicembre 2026 e riapertura FIX
+
+Mandato esplicito di correzione, verifica e integrazione sul Client, su main se
+consentito. La CI push 50339120851 su 6dce9033 ha eseguito i sette job, incluso
+il journal indirizzi iOS. La precedente restrizione alla diagnosi su PR 29 è
+storica. Restano separati recupero ordine, TEST autenticato, Maps, OAuth, push
+e distribuzione. Nessun deploy o cambio production.
+
+Review iniziale in sola lettura, CHANGES_REQUIRED. R13–14 possono perdere il
+recupero a carrello vuoto o con risposta illeggibile. R16–17 possono lasciare
+cronologia e timeline obsolete. R23 può scartare la categoria da Home e ripetere
+richieste. R18–22 presentano uscite o recupero incompleti. Il mandato copre
+riproduzioni, fix e test mirati, senza ridefinire i criteri R01–R30.
+
+## FIX del 26 dicembre 2026 — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Correzioni limitate al Client su main, con commit atomici. La
+[verifica dei percorsi cliente](EVIDENCE/TASK-054/verifica-client-2026-12-26.md)
+registra i passaggi da Home a ordine, i casi ambigui e il recupero del
+carrello, le correzioni di selezione e isolamento, il catalogo e la consegna.
+La verifica usa schermate reali e repository sintetici. Il file di configurazione
+TEST non soddisfa i requisiti del Client. OAuth e produzione restano disattivati.
+
+## Re-review del 26 dicembre 2026 — CODEX_REVIEW_BLOCKED
+
+Esito integrato BLOCKED. La verifica indipendente in sola lettura ha esaminato
+diff, contratti sorgente e ricevute locali. Risolti i rilievi su chiave ordine,
+recupero scaduto, errore profilo, quota di consegna su prenotazione, startup
+router e refresh offline dopo revoca nello stesso scope. La verifica indipendente
+non ha ripetuto i test Flutter o il runtime server. La matrice R resta aperta.
+R13–14 richiedono conteggi ed effetti autorevoli su TEST. R17 richiede ordine
+assegnato, aggiornamenti autorizzati e configurazione Maps TEST per il rendering.
+R24 resta NOT_RUN su entrambe le origini operative. Tutti gli altri prerequisiti
+sono elencati nel [registro residui](EVIDENCE/TASK-054/residuals.md).
+Nessun DONE, nuovo task, merge di PR, attivazione o distribuzione.

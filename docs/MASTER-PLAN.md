@@ -14,20 +14,12 @@
 - **Release train**: CLIENT_COMMERCE_JOURNEY_COMPLETION
 - **Stato release train**: OPERATIONAL_COMPLETION
 - **Review integrata**: BLOCKED — gate nativi/live distinti; QUALITY-RR-01 chiuso
-- **Prossima azione autorizzata**: diagnosi minima del journal iOS dopo CI automatica
-  39078074948 su6dc9258:6PASS/1FAIL. Seed FAIL1 terminal_gate/assertion/mask21,
-  candidate assegnata e postTestFailedtrue; recover/clearNOT_RUN, cleanupPASS.
-  Registrare origini finite postTest con FAILv6 strict, stessa lettura nullable,
-  nessun raw SDK/guardchange; SUCCESSv2 e FAILv2–v5 invariati. RED puro su source6dc,
-  GREEN47Python; cold538fd3f1 e SDK1c876972 APPROVED soloSOURCE_PURE.
-  CODEX_FIX_BLOCKED_TO_RE_REVIEW, nuovoDart/nativeNOT_RUN al cutoff. Unica CI automatica
-  del futuro SHA, nessuna lane manuale duplicata o replay invariato.
-  Canonica6dc e negativi intermedi preservati:93prepare124/cleanupPASS,
-  4f/cc0cleanupFAIL e risorsa storicaUNKNOWN. Review visuali12+12 frame scoped;
-  nessuna acceptance AT/IME/TEST/Maps. Slot Mac restituito aMobile dopo release
-  effettivaWeChat00:01:08UTC; Client solo FILE/CPU e GitHub già autorizzato.
-  TEST/R13/R14/R17/R24, Maps reale, AT/IME/fisico e firma restano distinti.
-  Root unico writer, stesso branch/PR29 draft/HOLD, nessun SQL/deploy/spesa/merge/DONE.
+- **Prossima azione autorizzata**: riprendere R13–14 su TEST quando saranno
+  disponibili configurazione valida, account e shop sintetici e verifica degli
+  effetti lato server. [Rapporto Client](TASKS/EVIDENCE/TASK-054/verifica-client-2026-12-26.md)
+  e [registro residui](TASKS/EVIDENCE/TASK-054/residuals.md).
+  La diagnosi del 17 ottobre è storica. La CI push 50339120851 su 6dce9033
+  ha eseguito il journal indirizzi iOS. Nessun deploy o cambio produzione.
 
 ## Repository coinvolti
 

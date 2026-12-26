@@ -1,5 +1,25 @@
 # AI worklog
 
+## 2026-12-26 — TASK-054, acquisto e recupero del Client su main
+
+Mandato utente di implementazione, prove e integrazione Client. Base aggiornata
+`6dce9033` dopo la PR 35. La CI push 50339120851 ha eseguito il journal indirizzi
+iOS. Lo storico della PR 29 resta consultabile. La [verifica dei percorsi cliente](TASKS/EVIDENCE/TASK-054/verifica-client-2026-12-26.md)
+contiene riproduzioni, comandi e limiti delle fixture.
+
+- FIX su catalogo, assistenza e recensioni in `986c0e4`, ordini e consegna in
+  `ec33378`, carrello e checkout in `1202f98`, selezione destinazione in
+  `cc68f9b`, router e isolamento test in `b8a6e77`, ritorno al catalogo dopo
+  conferma con carrello offline in `0366154`.
+- Dopo due regressioni sul router corrette, suite host di 1.375 test superata.
+  Riprodotta e corretta la ricerca duplicata su Android con lo stesso dataset.
+  Verificato il recupero su Android e iOS anche interrompendo il processo
+  prima della risposta del repository sintetico.
+- `CODEX_FIX_BLOCKED_TO_RE_REVIEW` e re-review distinta in sola lettura
+  `CODEX_REVIEW_BLOCKED`. Prossima prova prioritaria R13–14 su TEST con
+  rilettura e conteggio degli effetti. [Residui e prerequisiti](TASKS/EVIDENCE/TASK-054/residuals.md).
+  Nessun deploy, merge di PR o cambio produzione.
+
 ## 2026-10-10 — TASK-054, lineage TEST dopo rollout POS esterno
 
 - **Ruolo/fase**: CODEX_RE_REVIEWER / REVIEW; checkpoint di sola evidence.

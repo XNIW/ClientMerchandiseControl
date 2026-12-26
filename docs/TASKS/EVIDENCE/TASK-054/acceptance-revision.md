@@ -2,6 +2,13 @@
 
 Nuova revisione autorizzata dal mandato successivo del 2026-09-28. Non ricostruisce né certifica retroattivamente E2E-01…25: la loro provenance assente e lo stato storico BLOCKED restano nel task. Fonti: TASK-050–053, CA del nuovo emendamento TASK-054, test Client/Admin indicati. La ricerca mirata già registrata non è stata ripetuta. Questa matrice deve essere approvata dai reviewer prima del closeout.
 
+## Copertura parziale del 26 dicembre 2026
+
+La [matrice dei percorsi cliente](verifica-client-2026-12-26.md) collega R01–R30
+alle regressioni Client. Il recupero ordine fra processi con preferenze native
+e repository sintetici esercita una parte di R13–14. I requisiti di staging,
+kill in volo e conteggio degli effetti restano quelli definiti qui sotto.
+
 ## Ripresa17ottobre — associazione parziale delle nuove regressioni
 
 | Requisito / casi esistenti | Prova deterministica | Risultato e limite |

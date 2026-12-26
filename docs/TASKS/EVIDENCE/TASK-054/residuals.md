@@ -1,6 +1,21 @@
 # TASK-054 — Registro unico dei residui operativi
 
-## Stato corrente — diagnostica minima postTest dopo CI6dc
+## Stato del 26 dicembre 2026
+
+[Percorsi verificati e limiti](verifica-client-2026-12-26.md). La PR 35 risulta
+integrata in `6dce9033`. La CI push iniziale ha eseguito il journal Keychain
+fra due processi. La precedente restrizione alla diagnosi della PR 29 è storica.
+
+| Residuo | Prerequisito ed esito atteso |
+|---|---|
+| R13–14 · BLOCKED, priorità di rilascio | Config TEST completa, shop sintetico, due account di prova isolati e sessione valida. Interrompere il trasporto dopo il commit di `customer_order_create_v2` e terminare il processo in volo. Ripetere la stessa richiesta, leggere `customer_order_read_v2`, elenco e dettaglio. Verificare su Admin un ordine, un consumo di hold e slot e un solo effetto POS. |
+| R01–12, R15–16, R18–23, R25–26 · BLOCKED live | Il file locale manca di `STOREFRONT_SHOP_SLUG` e il callback non corrisponde alla configurazione ammessa a Google disattivato. Servono configurazione TEST approvata, fixture dedicate, ruoli e contratti runtime verificati. Per OAuth servono dominio, provider e callback verificati. Per ricerca indirizzi e GPS servono provider TEST e consenso. |
+| R17 · BLOCKED nativo con mappa | Chiavi TEST ristrette a pacchetto e bundle, configurazione abilitata dal progetto, ordine delivery assegnato e aggiornamenti autorizzati di posizione e finestra. Mappa disattivata nelle prove correnti. |
+| R24 · NOT_RUN | Servono authoring dagli applicativi operativi previsti, pubblicazione Admin TEST e rilettura Client della versione attesa. Nessuna modifica esterna. |
+| R27–28 · BLOCKED | Provider pagamento sandbox e push APNs/FCM configurati, dispositivi di prova e consenso per consegna reale a freddo e a caldo. |
+| R29–30 · BLOCKED per distribuzione e prove fisiche | Firma e provisioning, build distribuita, dispositivi fisici, tecnologie assistive e tastiere reali. Lo smoke automatico e le schermate sintetiche hanno portata separata. |
+
+## Storico — diagnostica minima postTest dopo CI6dc
 
 | Residuo / risultato | Prossima azione e limite |
 |---|---|

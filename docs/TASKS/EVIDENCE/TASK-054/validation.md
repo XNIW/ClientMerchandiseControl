@@ -1,5 +1,10 @@
 # Verifiche TASK-054
 
+## Verifica del 26 dicembre 2026
+
+[Comandi, ambito e risultati dei percorsi cliente](verifica-client-2026-12-26.md).
+Le prove native distinguono la ricostruzione dei provider dal riavvio del processo.
+
 ## CI eb0 e fix QUALITY-RR-01 — snapshot prima della nuova PRhead
 
 [Capsula terminale eb0](next-integration/client-cart-tracking-ci-eb0dc221.json):

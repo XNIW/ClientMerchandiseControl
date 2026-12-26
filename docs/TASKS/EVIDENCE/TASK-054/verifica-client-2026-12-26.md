@@ -42,6 +42,99 @@ Le condizioni end-to-end della [matrice R](acceptance-revision.md) restano valid
 | R22 · Account → recensioni | Tab vuote senza aggiornamento e recupero dopo errore. Si può rileggere anche a lista vuota senza inviare di nuovo una recensione. | Lettura, invio, modifica e riprova su fixture |
 | R12, R24, R27, R29–30 | Concorrenza reale degli hold, le due origini operative, pagamento online, firma e distribuzione conservano i requisiti originari. | Solo le prove Client descritte sotto sono incluse |
 
+## R03-DC — Riapertura della destinazione e cambio di account
+
+Riproduzione sul primo batch pubblicato in `e66a1fc3`. Dopo una revoca con
+cancellazione locale fallita, la riapertura di A mostrava «Current selection»
+prima di ricevere una nuova risposta. Nel cambio rapido A → B → A la prima
+prova sul controller ha evidenziato anche una lettura dello stato durante
+la sua inizializzazione. La Home con AuthController reale conservava «Tienda
+Centro» e, dopo la sola invalidazione della scelta, suggeriva ancora
+«Casa · Santiago» come se il cliente l'avesse selezionata.
+
+La nuova sessione attende la conferma del servizio. Durante l'attesa o dopo
+un errore si può aprire il selettore e riprovare. Carrello e checkout non
+ricevono il valore precedente. Un refresh offline nella stessa sessione
+conserva la destinazione già confermata e la Home avvisa che è in cache.
+Un supporto non scrivibile non offre garanzia di cancellazione fisica.
+La riapertura dopo revoca è simulata ricreando il container con lo stesso
+store in errore. È distinta dall'interruzione di processo del checkout.
+
+- `flutter test --no-pub -r expanded test/features/{delivery_context,home,cart,checkout} test/features/account/account_dialog_scope_test.dart`
+  ha superato 291 test con exit 0. Le tre regressioni del ciclo di vita, la
+  riapertura e il giro dalla Home fallivano prima dei relativi interventi.
+- Re-review indipendente del finding, 29 test sul ciclo di vita e due sulle
+  schermate eseguiti di nuovo con exit 0. Il risultato non attesta R03 o R25
+  su account TEST.
+- La prima esecuzione iOS di `auth_callback_flow_test.dart` è fallita durante
+  l'accesso a Supabase da una fixture incompleta. Ora i repository delle
+  schermate correlate sono sintetici. Restano reali router e AuthController.
+- Sul [primo workflow separato del carrello ospite](https://github.com/XNIW/ClientMerchandiseControl/actions/runs/52018622212)
+  Android ha superato il riavvio. Su iOS `simctl list runtimes` ha superato
+  il limite di 30 secondi, exit 124 nella preparazione. Il test iOS non è
+  partito. Nessuna variazione al limite o al runner. Il journal indirizzi
+  è un test diverso.
+
+### Verifica successiva a R03-DC
+
+Codice `26bf70c` e isolamento del test di autenticazione in `f5f4d3a`.
+Le prove hanno usato lo stesso emulatore Android 15 API 35 in modalità
+sola lettura e l'iPhone 15 Pro Max simulato su iOS 26.1 con la configurazione
+locale descritta sotto.
+
+| Comando o prova | Android | iOS |
+|---|---|---|
+| `flutter test --no-pub -r expanded integration_test/customer_purchase_route_test.dart integration_test/auth_callback_flow_test.dart -d <device>` | PASS 18/18, exit 0 | PASS 18/18, exit 0 |
+| Home → selettore durante A → B → A, rientro offline e nuova lettura, oltre ai 15 casi del primo batch | PASS | PASS |
+| Callback sintetico, sessione ripristinata, logout e callback invalido | PASS | PASS |
+| Ripetizione dell'interruzione in volo sul codice aggiornato, nuova sessione di prova e stessa procedura indicata sotto | PASS, PID 10606 → 10889, exit 0 | PASS, PID 37441 → 39373, exit 0 |
+
+Il primo tentativo Android ha rilevato un errore della nuova fixture di
+riapertura e due errori conseguenti nel binding dei test. La prova ora
+controlla la richiesta effettiva e simula il fallimento nel repository.
+Verifica esattamente due letture, prima e dopo la riprova, e l'esito
+offline. L'intero gruppo è stato ripetuto senza saltare test.
+
+Prima di questo controllo sono passate anche le quattro prove di
+`customer_device_flow_test.dart`, `customer_reservation_hold_flow_test.dart`
+e `customer_delivery_tracking_flow_test.dart` in `integration_test` su entrambe
+le piattaforme. La prima invocazione iOS comprendeva anche il callback in
+errore, quindi l'esito di quell'invocazione aggregata è FAIL. Le quattro
+prove riguardano il consenso e la rotazione del token simulati, la prenotazione
+e il rilascio, il timeout, la scadenza e l'adattatore della mappa sintetico.
+
+Nella [CI intermedia](https://github.com/XNIW/ClientMerchandiseControl/actions/runs/52018612625)
+il job visivo Android ha registrato i 93 test riusciti, poi ADB è andato
+offline durante il trasferimento. Quattro fotogrammi OS esaminati per
+indirizzi, ricerca, recensioni e assistenza con tastiera, archivio Flutter
+incompleto, job FAIL. Il job visivo iOS non ha ottenuto un runner, zero
+passaggi, NOT_RUN. Nelle ricevute del journal indirizzi i processi erano
+4187 → 4312 su Android e 19173 → 19919 su iOS. Entrambi hanno registrato
+lettura dopo il riavvio e pulizia PASS, backend NOT_RUN. Le verifiche
+della revisione successiva restano distinte.
+
+### Ripetizione dei controlli del repository
+
+Il controllo completo `bash scripts/check.sh` con l'impostazione locale
+del simulatore ha superato i gate preliminari, poi ha rilevato quattro
+errori di test su 1.380 ed è uscito con codice 1. Dopo l'eliminazione della
+lettura iniziale da disco, due fixture del router usavano il vero repository
+di consegna senza inizializzare Supabase. Ora il callback checkout e i link
+delle notifiche ricevono il repository di prova con cache isolata. Nessun
+cambio agli assert, ai servizi dell'app o ai requisiti OAuth. Ripetizione
+`flutter test --no-pub -r expanded test/app/router` con 10/10 ed exit 0.
+
+Il 27 dicembre, ora di Roma, le fixture corrette sono in `b35e4c1`. I gate
+sono stati ripresi dal formato fino alle build con gli stessi comandi di
+`scripts/check.sh`. Le fasi già superate prima del FAIL restano separate.
+
+| Gate dopo la correzione | Esito |
+|---|---|
+| Compatibilità sorgente, sicurezza, architettura e governance | PASS, exit 0, 57 RPC, 1.173 file tracciati. Nel primo passaggio anche 61+7 fixture di sicurezza, 101 di governance e 21 di architettura. |
+| Formato, `flutter analyze` e `flutter test --coverage --exclude-tags performance` | PASS, exit 0, 421 file invariati, zero rilievi, 1.380 test macOS senza skip. |
+| `CMC_TASK034_REPEAT_COUNT=5 bash scripts/test-task034-resilience-repeat.sh` e `flutter test --tags performance --concurrency=1` | PASS, exit 0, 14 casi per cinque ripetizioni e 11 test di prestazioni. |
+| `flutter build apk --debug`, Gradle `:app:testDebugUnitTest`, `flutter build ios --simulator --debug` | PASS, exit 0. Gradle ha riusato il risultato UP-TO-DATE. Simulatore con target locale 15.0 come sotto. |
+
 ## Verifiche ripetibili
 
 La procedura seguente è riservata a un dispositivo di prova disponibile con
@@ -124,10 +217,10 @@ era la richiesta duplicata, senza perdita di posizione o caricamento integrale.
 
 ## Verifica del codice integrato
 
-Codice e prove del Client fino a `2eb466e7cd35efeeabc8c36b9fd8ac797aeb92ae`.
+Primo batch di codice e prove del Client fino a `2eb466e7cd35efeeabc8c36b9fd8ac797aeb92ae`.
 Gli altri checkpoint sono `cc68f9b` per la scelta della destinazione,
 `b8a6e77` per l’avvio con sessione e `0366154` per la ricevuta con carrello offline.
-Dopo il freeze del codice vengono aggiornati solo i documenti.
+Il successivo intervento R03-DC ha una verifica separata.
 
 | Prova | Android 15 API 35 | iOS 26.1 simulato |
 |---|---|---|
@@ -143,7 +236,7 @@ Flutter, separate dall’interruzione del processo dell’app del test checkout.
 Il simulatore iPhone 15 Pro Max è stato riportato allo stato spento. Terminata
 la sola istanza in sola lettura avviata per Android. Nessun dispositivo azzerato.
 
-## Matrice dei controlli
+## Matrice dei controlli del primo batch
 
 | Criterio e prova | Comando o riscontro | Risultato circoscritto |
 |---|---|---|
@@ -163,5 +256,5 @@ semplificato, con il file di fallback previsto dal progetto. I confronti golden
 e le prove compatte al 200% conservano i riferimenti e le tolleranze esistenti.
 Per i controlli hosted usare `git rev-parse origin/main` dopo il fetch e
 `gh run list --commit <sha>`, quindi verificare SHA, job, step e annotazioni.
-Gli esiti hosted al momento del commit documentale sono NOT_RUN. Le ricevute
+Gli esiti hosted del nuovo SHA al momento del commit documentale sono NOT_RUN. Le ricevute
 successive sono nei [controlli del Client](https://github.com/XNIW/ClientMerchandiseControl/actions/workflows/ci.yml?query=branch%3Amain).

@@ -5,6 +5,9 @@
 [Percorsi verificati e limiti](verifica-client-2026-12-26.md). La PR 35 risulta
 integrata in `6dce9033`. La CI push iniziale ha eseguito il journal Keychain
 fra due processi. La precedente restrizione alla diagnosi della PR 29 è storica.
+La riapertura con cache revocata e il cambio rapido A → B → A sono coperti
+nel Client con fixture. Restano da verificare la revoca effettiva in TEST
+e il comportamento del supporto fisico in errore.
 
 | Residuo | Prerequisito ed esito atteso |
 |---|---|

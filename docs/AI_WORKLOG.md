@@ -1,5 +1,20 @@
 # AI worklog
 
+## 2026-12-26 — TASK-054, riapertura di una destinazione revocata
+
+- Review R03-DC, CHANGES_REQUIRED per il recupero dei dati della sessione
+  precedente. In `26bf70c` la Home chiede di confermare la destinazione.
+  La scelta della sessione corrente resta visibile offline. Re-review
+  indipendente APPROVED sul finding dopo 31 test host.
+- In `f5f4d3a` il callback sintetico esercita sessione, ripristino e logout
+  senza dipendere dai repository remoti della shell. Il percorso aggiornato
+  ha superato 18 test Android e 18 iOS con fixture.
+- Il 27 dicembre, ora di Roma, `b35e4c1` ha isolato il servizio di consegna
+  nei test router dopo quattro errori. Superati i 10 test mirati, i 1.380
+  test generali, le cinque ripetizioni, i test di prestazioni e le build.
+- Handoff `CODEX_FIX_BLOCKED_TO_RE_REVIEW` e `CODEX_REVIEW_BLOCKED` per
+  l'acceptance integrata. [Verifiche e limiti](TASKS/EVIDENCE/TASK-054/verifica-client-2026-12-26.md).
+
 ## 2026-12-26 — TASK-054, acquisto e recupero del Client su main
 
 Mandato utente di implementazione, prove e integrazione Client. Base aggiornata

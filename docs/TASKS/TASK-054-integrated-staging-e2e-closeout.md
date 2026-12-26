@@ -2547,3 +2547,28 @@ assegnato, aggiornamenti autorizzati e configurazione Maps TEST per il rendering
 R24 resta NOT_RUN su entrambe le origini operative. Tutti gli altri prerequisiti
 sono elencati nel [registro residui](EVIDENCE/TASK-054/residuals.md).
 Nessun DONE, nuovo task, merge di PR, attivazione o distribuzione.
+
+## Review R03-DC del 26 dicembre 2026 — CODEX_REVIEW_CHANGES_REQUIRED_TO_FIX
+
+CHANGES_REQUIRED, P1. Dopo revoca e cancellazione locale fallita, tornando ad A
+da B o riavviando l'app la vecchia destinazione può riapparire durante il
+caricamento o offline. Il contratto Storefront vieta il fallback sui dati privati
+della sessione precedente. La nuova sessione deve attendere la propria lettura
+autorizzata. Verificare anche la risposta tardiva e il refresh offline durante
+la stessa sessione.
+
+## FIX R03-DC — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+La destinazione privata è disponibile dopo la lettura o selezione confermata
+nella sessione corrente. Home, carrello e checkout non ripropongono una scelta
+revocata. Home consente di aprire il selettore anche se la lettura fallisce.
+Coperti anche A → B → A tra due frame e refresh con lo stesso account.
+La fixture del callback di autenticazione isola i repository della shell.
+
+## Re-review R03-DC — CODEX_REVIEW_BLOCKED
+
+APPROVED limitatamente al finding R03-DC sul Client. Il reviewer indipendente
+ha ripetuto i 29 test del ciclo di vita, i due casi UI di riapertura e Home
+e il controllo del diff, tutti con exit 0. Review integrata BLOCKED. La
+rimozione fisica dei dati su un supporto guasto resta non attestabile.
+R03 e R25 autenticati richiedono ancora TEST.

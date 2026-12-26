@@ -20,6 +20,8 @@
   e [registro residui](TASKS/EVIDENCE/TASK-054/residuals.md).
   La diagnosi del 17 ottobre è storica. La CI push 50339120851 su 6dce9033
   ha eseguito il journal indirizzi iOS. Nessun deploy o cambio produzione.
+  La re-review R03-DC ha verificato l'isolamento della destinazione in caso
+  di revoca, riavvio e cambio rapido di account su fixture.
 
 ## Repository coinvolti
 

@@ -25,7 +25,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../../support/customer_session_route_fixture.dart';
 import '../reservations/reservation_hold_test_support.dart';
-import 'add_to_cart_button_test.dart' as fixtures;
+import 'cart_mutation_fixture.dart' as fixtures;
 
 // AuthController, CartController e AddToCartButton sono di produzione. I soli
 // repository/callback sono sintetici; nessun SDK/backend TEST è qualificato.

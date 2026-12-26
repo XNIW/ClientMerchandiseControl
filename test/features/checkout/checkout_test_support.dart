@@ -85,8 +85,10 @@ CustomerDeliveryContext checkoutTestDeliveryContext() =>
       serverTime: checkoutTestNow,
     );
 
-CustomerDeliveryContext checkoutTestPickupContext() => CustomerDeliveryContext(
-  ownerUserId: checkoutTestOwner,
+CustomerDeliveryContext checkoutTestPickupContext({
+  String owner = checkoutTestOwner,
+}) => CustomerDeliveryContext(
+  ownerUserId: owner,
   shopSlug: 'storefront-test',
   mode: CustomerDeliveryMode.pickup,
   addressId: null,
@@ -104,7 +106,16 @@ CustomerDeliveryContext checkoutTestPickupContext() => CustomerDeliveryContext(
 );
 
 final class TestDeliveryContextController extends DeliveryContextController {
-  TestDeliveryContextController({this.authenticated = true});
+  TestDeliveryContextController({
+    this.authenticated = true,
+    this.owner = checkoutTestOwner,
+    this.initialDelivery = false,
+    this.withoutContext = false,
+  });
+
+  final String owner;
+  final bool initialDelivery;
+  final bool withoutContext;
 
   final bool authenticated;
 
@@ -112,7 +123,11 @@ final class TestDeliveryContextController extends DeliveryContextController {
   DeliveryContextState build() => DeliveryContextState(
     status: DeliveryContextViewStatus.ready,
     authenticated: authenticated,
-    context: authenticated ? checkoutTestPickupContext() : null,
+    context: !authenticated || withoutContext
+        ? null
+        : initialDelivery
+        ? checkoutTestDeliveryContext()
+        : checkoutTestPickupContext(owner: owner),
   );
 
   @override
@@ -120,7 +135,7 @@ final class TestDeliveryContextController extends DeliveryContextController {
     state = DeliveryContextState(
       status: DeliveryContextViewStatus.ready,
       authenticated: authenticated,
-      context: checkoutTestPickupContext(),
+      context: checkoutTestPickupContext(owner: owner),
     );
     return true;
   }
@@ -139,65 +154,73 @@ final class TestDeliveryContextController extends DeliveryContextController {
   Future<void> refresh() async {}
 }
 
-StorefrontFulfillmentOptions checkoutTestOptions() =>
-    StorefrontFulfillmentOptions(
-      status: FulfillmentOptionsStatus.ok,
-      shopSlug: 'storefront-test',
-      currencyCode: 'CLP',
-      timeZone: 'America/Santiago',
-      modes: const [
-        CheckoutModeOption(mode: CheckoutFulfillmentMode.pickup, enabled: true),
-        CheckoutModeOption(
-          mode: CheckoutFulfillmentMode.reservation,
-          enabled: true,
-        ),
-        CheckoutModeOption(
-          mode: CheckoutFulfillmentMode.delivery,
-          enabled: true,
-        ),
-      ],
-      pickupPoints: const [
-        CheckoutPickupPoint(
-          id: checkoutTestPoint,
-          name: 'Tienda Centro',
-          addressLine1: 'Avenida Uno 123',
-          addressLine2: null,
-          commune: 'Santiago',
-          region: 'Metropolitana',
-          instructions: 'Retiro en mesón',
-        ),
-      ],
-      deliveryZones: [
-        CheckoutDeliveryZone(
-          id: checkoutTestZone,
-          name: 'Santiago centro',
-          region: 'Metropolitana',
-          communes: const ['Santiago'],
-          feeClp: 2500,
-        ),
-      ],
-      slots: [
-        CheckoutFulfillmentSlot(
-          id: checkoutTestPickupSlot,
-          mode: CheckoutFulfillmentMode.pickup,
-          pickupPointId: checkoutTestPoint,
-          deliveryZoneId: null,
-          label: 'Hoy 16:00–18:00',
-          startsAt: checkoutTestNow.add(const Duration(hours: 1)),
-          endsAt: checkoutTestNow.add(const Duration(hours: 3)),
-        ),
-        CheckoutFulfillmentSlot(
-          id: checkoutTestDeliverySlot,
-          mode: CheckoutFulfillmentMode.delivery,
-          pickupPointId: null,
-          deliveryZoneId: checkoutTestZone,
-          label: 'Mañana 10:00–12:00',
-          startsAt: checkoutTestNow.add(const Duration(days: 1)),
-          endsAt: checkoutTestNow.add(const Duration(days: 1, hours: 2)),
-        ),
-      ],
-      serverTime: checkoutTestNow,
-    );
+StorefrontFulfillmentOptions checkoutTestOptions({
+  bool withReservationSlot = false,
+}) => StorefrontFulfillmentOptions(
+  status: FulfillmentOptionsStatus.ok,
+  shopSlug: 'storefront-test',
+  currencyCode: 'CLP',
+  timeZone: 'America/Santiago',
+  modes: const [
+    CheckoutModeOption(mode: CheckoutFulfillmentMode.pickup, enabled: true),
+    CheckoutModeOption(
+      mode: CheckoutFulfillmentMode.reservation,
+      enabled: true,
+    ),
+    CheckoutModeOption(mode: CheckoutFulfillmentMode.delivery, enabled: true),
+  ],
+  pickupPoints: const [
+    CheckoutPickupPoint(
+      id: checkoutTestPoint,
+      name: 'Tienda Centro',
+      addressLine1: 'Avenida Uno 123',
+      addressLine2: null,
+      commune: 'Santiago',
+      region: 'Metropolitana',
+      instructions: 'Retiro en mesón',
+    ),
+  ],
+  deliveryZones: [
+    CheckoutDeliveryZone(
+      id: checkoutTestZone,
+      name: 'Santiago centro',
+      region: 'Metropolitana',
+      communes: const ['Santiago'],
+      feeClp: 2500,
+    ),
+  ],
+  slots: [
+    if (withReservationSlot)
+      CheckoutFulfillmentSlot(
+        id: '53000000-0000-4000-8000-000000000033',
+        mode: CheckoutFulfillmentMode.reservation,
+        pickupPointId: checkoutTestPoint,
+        deliveryZoneId: null,
+        label: 'Reserva',
+        startsAt: checkoutTestNow.add(const Duration(hours: 1)),
+        endsAt: checkoutTestNow.add(const Duration(hours: 3)),
+      ),
+    CheckoutFulfillmentSlot(
+      id: checkoutTestPickupSlot,
+      mode: CheckoutFulfillmentMode.pickup,
+      pickupPointId: checkoutTestPoint,
+      deliveryZoneId: null,
+      label: 'Hoy 16:00–18:00',
+      startsAt: checkoutTestNow.add(const Duration(hours: 1)),
+      endsAt: checkoutTestNow.add(const Duration(hours: 3)),
+    ),
+    CheckoutFulfillmentSlot(
+      id: checkoutTestDeliverySlot,
+      mode: CheckoutFulfillmentMode.delivery,
+      pickupPointId: null,
+      deliveryZoneId: checkoutTestZone,
+      label: 'Mañana 10:00–12:00',
+      startsAt: checkoutTestNow.add(const Duration(days: 1)),
+      endsAt: checkoutTestNow.add(const Duration(days: 1, hours: 2)),
+    ),
+  ],
+  serverTime: checkoutTestNow,
+);
 
 StorefrontPaymentOptions checkoutTestPaymentOptions({
   bool payAtPickupEnabled = true,

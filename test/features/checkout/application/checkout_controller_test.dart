@@ -143,6 +143,228 @@ void main() {
     expect(container.read(checkoutControllerProvider).isBusy, isFalse);
   });
 
+  for (final status in [
+    CustomerAccountStatus.failure,
+    CustomerAccountStatus.offline,
+  ]) {
+    test(
+      'profilo ${status.name} termina il caricamento e riprova il profilo',
+      () async {
+        final profile = StateProvider<CustomerAccountState>(
+          (ref) => const CustomerAccountState.loading(),
+        );
+        var retries = 0;
+        late ProviderContainer container;
+        container = _container(
+          repository: FakeCheckoutRepository(),
+          accountProvider: profile,
+          onAccountRetry: () async {
+            retries++;
+            container.read(profile.notifier).state = CustomerAccountState(
+              status: CustomerAccountStatus.ready,
+              snapshot: CustomerAccountSnapshot(
+                profile: null,
+                addresses: [checkoutTestCustomerAddress()],
+                deletionRequest: null,
+                loadedAt: checkoutTestNow,
+              ),
+            );
+          },
+        );
+        addTearDown(container.dispose);
+        expect(
+          container.read(checkoutControllerProvider).status,
+          CheckoutViewStatus.loading,
+        );
+        await container.pump();
+        container.read(profile.notifier).state = CustomerAccountState(
+          status: status,
+        );
+        await _waitFor(
+          container,
+          (state) => state.status == CheckoutViewStatus.failure,
+        );
+        await container.read(checkoutControllerProvider.notifier).retry();
+        await _waitFor(
+          container,
+          (state) => state.status == CheckoutViewStatus.ready,
+        );
+        expect(retries, 1);
+      },
+    );
+  }
+
+  for (final kind in [
+    CheckoutFailureKind.conflict,
+    CheckoutFailureKind.unauthorized,
+    CheckoutFailureKind.unexpected,
+    CheckoutFailureKind.offline,
+    CheckoutFailureKind.timeout,
+  ]) {
+    test(
+      'ordine ${kind.name} e metodo cambiato durante il salvataggio conservano una sola chiave',
+      () async {
+        final store = MemoryCheckoutDraftStore();
+        final repository = FakeCheckoutRepository()
+          ..createOutcomes.add(
+            checkoutTestResponse(quote: checkoutTestQuoteSnapshot()),
+          )
+          ..confirmOutcomes.add(
+            checkoutTestResponse(
+              status: CheckoutRemoteStatus.confirmed,
+              quote: checkoutTestQuoteSnapshot(
+                status: CheckoutQuoteStatus.confirmed,
+              ),
+            ),
+          )
+          ..orderOutcomes.addAll([
+            CheckoutRepositoryException(kind),
+            const CheckoutRepositoryException(CheckoutFailureKind.unauthorized),
+            checkoutTestOrderResponse(
+              order: checkoutTestOrderSnapshot(idempotent: true),
+              idempotent: true,
+            ),
+          ]);
+        final cart = StateProvider<CartState>(
+          (ref) => CartState(
+            status: CartViewStatus.ready,
+            isAuthenticated: true,
+            snapshot: checkoutTestCart(),
+          ),
+        );
+        final container = _container(
+          repository: repository,
+          store: store,
+          cartStateProvider: cart,
+        );
+        addTearDown(container.dispose);
+        await _waitFor(
+          container,
+          (state) => state.status == CheckoutViewStatus.ready,
+        );
+        await _reachConfirmedQuote(container);
+        final controller = container.read(checkoutControllerProvider.notifier);
+        store.saveBarrier = Completer<void>();
+        final first = controller.createOrder();
+        final duplicate = controller.createOrder();
+        final edit = controller.selectPaymentMethod(
+          CheckoutPaymentMethod.payAtPickup,
+        );
+        expect(repository.orderRequests, isEmpty);
+        if (kind == CheckoutFailureKind.timeout) {
+          container.read(cart.notifier).state = CartState(
+            status: CartViewStatus.ready,
+            isAuthenticated: true,
+            snapshot: checkoutTestCart(),
+          );
+          expect(container.read(checkoutControllerProvider).isBusy, isTrue);
+        }
+        store.saveBarrier!.complete();
+        await Future.wait([first, duplicate, edit]);
+        expect(repository.orderRequests, hasLength(1));
+        final pending = container
+            .read(checkoutControllerProvider)
+            .pendingOperation;
+        expect(pending?.idempotencyKey, checkoutTestKey);
+        expect(store.draft!.pendingOperation, same(pending));
+        await controller.retry();
+        expect(repository.orderRequests, hasLength(2));
+        expect(
+          container.read(checkoutControllerProvider).pendingOperation,
+          same(pending),
+        );
+        await controller.createOrder();
+        expect(repository.orderRequests, hasLength(2));
+        await controller.retry();
+        expect(repository.orderRequests, hasLength(3));
+        expect(
+          repository.orderRequests,
+          everyElement(repository.orderRequests.first),
+        );
+        expect(store.draft!.orderId, checkoutTestOrder);
+      },
+    );
+  }
+
+  test(
+    'scadenza durante la creazione ordine richiede nuovo preventivo',
+    () async {
+      final store = MemoryCheckoutDraftStore();
+      final repository = FakeCheckoutRepository()
+        ..createOutcomes.add(
+          checkoutTestResponse(quote: checkoutTestQuoteSnapshot()),
+        )
+        ..confirmOutcomes.add(
+          checkoutTestResponse(
+            status: CheckoutRemoteStatus.confirmed,
+            quote: checkoutTestQuoteSnapshot(
+              status: CheckoutQuoteStatus.confirmed,
+            ),
+          ),
+        )
+        ..orderOutcomes.add(
+          checkoutTestOrderResponse(status: CheckoutOrderRemoteStatus.expired),
+        );
+      final container = _container(repository: repository, store: store);
+      addTearDown(container.dispose);
+      await _waitFor(
+        container,
+        (state) => state.status == CheckoutViewStatus.ready,
+      );
+      await _reachConfirmedQuote(container);
+      final controller = container.read(checkoutControllerProvider.notifier);
+      await controller.createOrder();
+      expect(
+        container.read(checkoutControllerProvider).failureKind,
+        CheckoutFailureKind.expired,
+      );
+      expect(container.read(checkoutControllerProvider).quote, isNull);
+      expect(store.draft!.quoteId, isNull);
+      await controller.createOrder();
+      expect(repository.orderRequests, hasLength(1));
+    },
+  );
+
+  test(
+    'un preventivo del contesto precedente non autorizza la nuova destinazione',
+    () async {
+      final store = MemoryCheckoutDraftStore()
+        ..draft = CheckoutLocalDraft(
+          ownerSubjectId: checkoutTestOwner,
+          shopSlug: 'storefront-test',
+          step: CheckoutStep.confirmation,
+          selection: const CheckoutSelection(
+            mode: CheckoutFulfillmentMode.pickup,
+            pickupPointId: checkoutTestPoint,
+            slotId: checkoutTestPickupSlot,
+            paymentMethod: CheckoutPaymentMethod.payAtPickup,
+            deliveryContextVersion: 1,
+          ),
+          quoteId: checkoutTestQuote,
+          updatedAt: checkoutTestNow,
+        );
+      final repository = FakeCheckoutRepository()
+        ..readOutcome = checkoutTestResponse(
+          status: CheckoutRemoteStatus.confirmed,
+          quote: checkoutTestQuoteSnapshot(
+            status: CheckoutQuoteStatus.confirmed,
+          ),
+        );
+      final container = _container(repository: repository, store: store);
+      addTearDown(container.dispose);
+      final restored = await _waitFor(
+        container,
+        (state) => state.status == CheckoutViewStatus.ready,
+      );
+      expect(restored.selection.deliveryContextVersion, 2);
+      expect(restored.quote, isNull);
+      expect(restored.failureKind, CheckoutFailureKind.staleCart);
+      expect(store.draft!.quoteId, isNull);
+      await container.read(checkoutControllerProvider.notifier).createOrder();
+      expect(repository.orderRequests, isEmpty);
+    },
+  );
+
   test('preventivo scaduto sul server non può generare un ordine', () async {
     final quote = checkoutTestQuoteSnapshot();
     final repository = FakeCheckoutRepository()
@@ -1391,6 +1613,8 @@ ProviderContainer _container({
   CustomerCartSnapshot? cart,
   StateProvider<CartState>? cartStateProvider,
   CustomerAccountState? accountState,
+  StateProvider<CustomerAccountState>? accountProvider,
+  Future<void> Function()? onAccountRetry,
   DeliveryContextState? deliveryContextState,
   StateProvider<AuthenticatedCustomer?>? identityProvider,
   ObservabilityPort? observability,
@@ -1413,17 +1637,21 @@ ProviderContainer _container({
               )
             : ref.watch(cartStateProvider),
       ),
-      checkoutAccountStateProvider.overrideWithValue(
-        accountState ??
-            CustomerAccountState(
-              status: CustomerAccountStatus.ready,
-              snapshot: CustomerAccountSnapshot(
-                profile: null,
-                addresses: [address],
-                deletionRequest: null,
-                loadedAt: checkoutTestNow,
-              ),
-            ),
+      if (onAccountRetry != null)
+        checkoutAccountRetryProvider.overrideWithValue(onAccountRetry),
+      checkoutAccountStateProvider.overrideWith(
+        (ref) => accountProvider != null
+            ? ref.watch(accountProvider)
+            : accountState ??
+                  CustomerAccountState(
+                    status: CustomerAccountStatus.ready,
+                    snapshot: CustomerAccountSnapshot(
+                      profile: null,
+                      addresses: [address],
+                      deletionRequest: null,
+                      loadedAt: checkoutTestNow,
+                    ),
+                  ),
       ),
       deliveryContextControllerProvider.overrideWith(
         TestDeliveryContextController.new,

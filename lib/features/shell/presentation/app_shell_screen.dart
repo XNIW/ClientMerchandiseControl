@@ -88,6 +88,8 @@ class _AppShellScreenState extends ConsumerState<AppShellScreen> {
     }
     final canPopCurrentRoute = GoRouter.of(context).canPop();
     void selectDestination(int index) {
+      // Un feedback del tab precedente non deve coprire le azioni del nuovo.
+      ScaffoldMessenger.of(context).clearSnackBars();
       unawaited(setTrackingRouteVisible(index == 2));
       widget.navigationShell.goBranch(
         index,
@@ -122,21 +124,27 @@ class _AppShellScreenState extends ConsumerState<AppShellScreen> {
                         maxLines: 1,
                       ),
                     ),
-                    actions: currentIndex == 0 || currentIndex == 4
-                        ? [
-                            IconButton(
-                              key: const ValueKey('home-notifications'),
-                              tooltip: l10n.notificationsTitle,
-                              onPressed: () =>
-                                  context.push(AppRoutes.notificationsLocation),
-                              icon: Badge.count(
-                                isLabelVisible: notificationUnreadCount > 0,
-                                count: notificationUnreadCount.clamp(0, 99),
-                                child: const Icon(Icons.notifications_outlined),
-                              ),
-                            ),
-                          ]
-                        : null,
+                    actions: [
+                      if (currentIndex == 1)
+                        IconButton(
+                          tooltip: l10n.favoritesTitle,
+                          onPressed: () =>
+                              context.push(AppRoutes.favoritesLocation),
+                          icon: const Icon(Icons.favorite_border),
+                        ),
+                      if (currentIndex == 0 || currentIndex == 4)
+                        IconButton(
+                          key: const ValueKey('home-notifications'),
+                          tooltip: l10n.notificationsTitle,
+                          onPressed: () =>
+                              context.push(AppRoutes.notificationsLocation),
+                          icon: Badge.count(
+                            isLabelVisible: notificationUnreadCount > 0,
+                            count: notificationUnreadCount.clamp(0, 99),
+                            child: const Icon(Icons.notifications_outlined),
+                          ),
+                        ),
+                    ],
                   ),
             body: useNavigationRail
                 ? Row(

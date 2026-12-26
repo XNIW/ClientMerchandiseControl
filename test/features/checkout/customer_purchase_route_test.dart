@@ -1,0 +1,386 @@
+import 'package:client_merchandise_control/app/router/app_routes.dart';
+import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
+import 'package:client_merchandise_control/features/account/application/customer_account_providers.dart';
+import 'package:client_merchandise_control/features/cart/application/cart_providers.dart';
+import 'package:client_merchandise_control/features/cart/domain/cart_failure.dart';
+import 'package:client_merchandise_control/features/cart/domain/cart_models.dart';
+import 'package:client_merchandise_control/features/checkout/domain/checkout_failure.dart';
+import 'package:client_merchandise_control/features/catalog/application/search_assist_controller.dart';
+import 'package:client_merchandise_control/features/checkout/application/checkout_providers.dart';
+import 'package:client_merchandise_control/features/checkout/domain/checkout_models.dart';
+import 'package:client_merchandise_control/features/customer_notifications/application/customer_notification_providers.dart';
+import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_controller.dart';
+import 'package:client_merchandise_control/features/orders/domain/customer_order_models.dart';
+import 'package:client_merchandise_control/features/reservations/application/reservation_hold_providers.dart';
+import 'package:client_merchandise_control/features/reviews/application/customer_review_providers.dart';
+import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/client_host_visual_fonts.dart';
+import '../../support/commerce_surface_fixtures.dart';
+import '../../support/customer_session_route_fixture.dart';
+import '../../support/storefront_surface_fixtures.dart';
+import '../cart/cart_mutation_fixture.dart';
+import '../orders/customer_order_test_support.dart';
+import '../reservations/reservation_hold_test_support.dart';
+import 'checkout_test_support.dart';
+
+enum _Scenario {
+  conferma,
+  offlinePrimaInvio,
+  rispostaPersa,
+  preventivoScaduto,
+  scadutoAlRecupero,
+  recuperoSenzaContesto,
+  erroreCarrello,
+  cambioAccount,
+}
+
+void main() {
+  if (TestWidgetsFlutterBinding.ensureInitialized()
+      is AutomatedTestWidgetsFlutterBinding) {
+    setUpAll(loadClientHostVisualFonts);
+  }
+  for (final scenario in _Scenario.values) {
+    testWidgets(
+      'Home → ricerca → acquisto → cronologia e dettaglio • ${scenario.name}',
+      (tester) async {
+        if (tester.binding is AutomatedTestWidgetsFlutterBinding) {
+          await tester.binding.setSurfaceSize(const Size(390, 844));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+        }
+        final transport = Task054StorefrontRpcFixture(
+          Task054StorefrontState.loaded,
+        );
+        final assist = Task054SearchFixture(Task054StorefrontState.loaded);
+        final cart = Remote([
+          for (var qty = 1; qty <= 2; qty++)
+            CartRemoteResponse(
+              status: CartRemoteStatus.ok,
+              snapshot: snapshot(quantity: qty, version: 5 + qty),
+            ),
+        ]);
+        final slot = checkoutTestOptions().slot(checkoutTestPickupSlot)!;
+        final fulfillment = CheckoutOrderFulfillment(
+          destinationTitle: 'Tienda Centro',
+          addressLine1: 'Avenida Uno 123',
+          commune: 'Santiago',
+          recipientName: null,
+          recipientPhoneMasked: null,
+          deliveryInstructions: null,
+          slotLabel: slot.label,
+          slotStartsAt: slot.startsAt,
+          slotEndsAt: slot.endsAt,
+        );
+        final placedAt = checkoutTestNow.add(const Duration(seconds: 30));
+        final orders = FakeCustomerOrderRepository()
+          ..detailOutcomes.add(
+            orderTestDetail(
+              id: checkoutTestOrder,
+              publicationId: publication,
+              placedAt: placedAt,
+              serverTime: placedAt,
+              fulfillment: CustomerOrderFulfillment(
+                mode: CustomerOrderFulfillmentMode.pickup,
+                destinationTitle: fulfillment.destinationTitle,
+                destinationLines: [
+                  fulfillment.addressLine1,
+                  fulfillment.commune,
+                ],
+                slotLabel: slot.label,
+                slotStartsAt: slot.startsAt,
+                slotEndsAt: slot.endsAt,
+              ),
+            ),
+          );
+        final draftStore = MemoryCheckoutDraftStore();
+        final committed = <String>{};
+        final lost = scenario == _Scenario.rispostaPersa;
+        final expiredOnReplay = scenario == _Scenario.scadutoAlRecupero;
+        final noContext = scenario == _Scenario.recuperoSenzaContesto;
+        final offline =
+            scenario == _Scenario.offlinePrimaInvio ||
+            expiredOnReplay ||
+            noContext;
+        final expired = scenario == _Scenario.preventivoScaduto;
+        if (scenario == _Scenario.erroreCarrello) {
+          cart.readFailure = CartFailureKind.offline;
+        }
+        if (scenario == _Scenario.cambioAccount) {
+          cart.current = snapshot(quantity: 1);
+        }
+        final checkout = FakeCheckoutRepository()
+          ..createOutcomes.add(
+            checkoutTestResponse(quote: checkoutTestQuoteSnapshot()),
+          )
+          ..confirmOutcomes.add(
+            checkoutTestResponse(
+              status: CheckoutRemoteStatus.confirmed,
+              quote: checkoutTestQuoteSnapshot(
+                status: CheckoutQuoteStatus.confirmed,
+              ),
+            ),
+          )
+          ..orderOutcomes.addAll([
+            if (lost)
+              const CheckoutRepositoryException(CheckoutFailureKind.unexpected),
+            if (offline)
+              const CheckoutRepositoryException(CheckoutFailureKind.offline),
+            if (expired || expiredOnReplay)
+              checkoutTestOrderResponse(
+                status: CheckoutOrderRemoteStatus.expired,
+              )
+            else
+              checkoutTestOrderResponse(
+                order: checkoutTestOrderSnapshot(
+                  idempotent: lost,
+                  fulfillment: fulfillment,
+                ),
+                idempotent: lost,
+              ),
+          ]);
+        checkout.beforeOrderResponse = () async {
+          if (expired ||
+              expiredOnReplay ||
+              (offline && checkout.orderRequests.length == 1)) {
+            return;
+          }
+          committed.add(checkout.orderRequests.last.key);
+          cart.current = snapshot(version: 8);
+          orders.listOutcomes.add(
+            orderTestPage(
+              orders: [
+                orderTestCard(id: checkoutTestOrder, placedAt: placedAt),
+              ],
+            ),
+          );
+        };
+        var key = 0;
+        Future<({ProviderContainer container, RouteFixtureAuthRepository auth})>
+        open() {
+          orders.listOutcomes.add(
+            orderTestPage(
+              orders: committed.isEmpty
+                  ? []
+                  : [orderTestCard(id: checkoutTestOrder, placedAt: placedAt)],
+            ),
+          );
+          return openCustomerSessionRoute(
+            tester,
+            location: AppRoutes.homeLocation,
+            locale: const Locale('es', 'CL'),
+            orderRepository: orders,
+            overrides: [
+              backendReadinessRepositoryProvider.overrideWithValue(
+                const Task054ReadyRepository(),
+              ),
+              storefrontRpcInvokerProvider.overrideWithValue((
+                name,
+                parameters,
+              ) async {
+                final data = await transport.call(name, parameters);
+                void adjust(Object? product) {
+                  if (product is Map && product['id'] == publication) {
+                    product['priceClp'] = 1200;
+                    product['name'] = 'Café público';
+                  }
+                }
+
+                if (data is Map) {
+                  for (final item
+                      in (data['items'] ?? data['featured'] ?? []) as List) {
+                    adjust(item);
+                  }
+                  adjust(data['item']);
+                }
+                return data;
+              }),
+              searchAssistRepositoryProvider.overrideWithValue(assist),
+              searchHistoryStoreProvider.overrideWithValue(assist),
+              customerNotificationRepositoryProvider.overrideWithValue(
+                Task054InboxRepository(Task054VisualState.empty),
+              ),
+              customerNotificationCacheProvider.overrideWithValue(
+                Task054NotificationCache(),
+              ),
+              customerReviewRepositoryProvider.overrideWithValue(
+                Task054ReviewRepository(Task054VisualState.empty),
+              ),
+              customerCartRepositoryProvider.overrideWithValue(cart),
+              guestCartStoreProvider.overrideWithValue(Guest()),
+              reservationHoldLocalStoreProvider.overrideWithValue(
+                MemoryReservationHoldStore(),
+              ),
+              reservationHoldRepositoryProvider.overrideWithValue(
+                FakeReservationHoldRepository(),
+              ),
+              deliveryContextControllerProvider.overrideWith(
+                () => TestDeliveryContextController(
+                  owner: routeFixtureOwnerA,
+                  withoutContext:
+                      noContext && checkout.orderRequests.isNotEmpty,
+                ),
+              ),
+              checkoutRepositoryProvider.overrideWithValue(checkout),
+              checkoutDraftStoreProvider.overrideWithValue(draftStore),
+              checkoutClockProvider.overrideWithValue(() => checkoutTestNow),
+              customerIdempotencyKeyFactoryProvider.overrideWithValue(
+                () =>
+                    '60000000-0000-4000-8000-${(++key).toString().padLeft(12, '0')}',
+              ),
+            ],
+          );
+        }
+
+        final session = await open();
+        Finder byKey(String value) => find.byKey(ValueKey(value));
+        Future<void> tap(String value) async {
+          expect(byKey(value), findsWidgets, reason: value);
+          final target = byKey(value).first;
+
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          expect(target.hitTestable(), findsOneWidget, reason: value);
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+
+        await tester.pumpAndSettle();
+        expect(transport.calls, contains('storefront_home_v1'));
+        if (scenario == _Scenario.erroreCarrello) {
+          await tap('nav-cart');
+          expect(find.text('Tu carrito está vacío'), findsNothing);
+          cart.readFailure = null;
+          await tap('cart-retry');
+          expect(find.text('Tu carrito está vacío'), findsOneWidget);
+          return;
+        }
+        if (scenario == _Scenario.cambioAccount) {
+          await tap('nav-cart');
+          await tap('cart-clear');
+          session.auth.signIn(routeFixtureOwnerB);
+          await tester.pumpAndSettle();
+          await tap('cart-clear-confirm');
+          expect(cart.requests, isEmpty);
+          expect(byKey('cart-line-$publication'), findsOneWidget);
+          return;
+        }
+        await tap('nav-catalog');
+        await tester.enterText(byKey('catalog-search'), 'Café');
+        await tester.testTextInput.receiveAction(TextInputAction.search);
+        await tester.pumpAndSettle();
+        expect(transport.calls, contains('storefront_search_v1'));
+        await tap('open-product-$publication');
+        expect(byKey('product-detail-content'), findsOneWidget);
+        await tap('add-to-cart-$publication');
+        await tester.tap(
+          find.byTooltip(
+            MaterialLocalizations.of(
+              tester.element(byKey('product-detail-content')),
+            ).backButtonTooltip,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tap('nav-cart');
+        await tap('cart-increase-$publication');
+        expect(cart.requests.map((request) => request.quantity), [1, 2]);
+        expect(find.text(r'$2.400'), findsWidgets);
+        await tap('cart-checkout');
+        await tap('checkout-mode-pickup');
+        await tap('checkout-next-mode');
+        await tap('checkout-next-destination');
+        await tap('checkout-slot-$checkoutTestPickupSlot');
+        await tap('checkout-next-slot');
+        await tap('checkout-payment-payAtPickup');
+        await tap('checkout-create-quote');
+        expect(
+          find.descendant(
+            of: byKey('checkout-authoritative-total'),
+            matching: find.text(r'$2.400'),
+          ),
+          findsOneWidget,
+        );
+        await tap('checkout-confirm-quote');
+        await tap('checkout-open-payment');
+        expect(
+          tester.widget<Text>(byKey('payment-authoritative-total')).data,
+          r'$2.400',
+        );
+        final pay = byKey('payment-confirm-order');
+        expect(pay.hitTestable(), findsOneWidget);
+        await tester.tap(pay);
+        if (offline || lost) await tester.tap(pay);
+        await tester.pumpAndSettle();
+        expect(checkout.orderRequests, hasLength(1));
+        if (expired) {
+          expect(pay, findsNothing);
+          expect(
+            find.text('El resumen venció y debe validarse nuevamente.'),
+            findsOneWidget,
+          );
+          expect(draftStore.draft!.quoteId, isNull);
+          return;
+        }
+        if (offline || lost) {
+          expect(committed, hasLength(lost ? 1 : 0));
+          expect(tester.widget<FilledButton>(pay).onPressed, isNull);
+          expect(
+            draftStore.draft!.pendingOperation!.idempotencyKey,
+            checkout.orderRequests.single.key,
+          );
+          expect(
+            find.textContaining('No sabemos si la tienda recibió tu pedido'),
+            findsOneWidget,
+          );
+          if (lost || expiredOnReplay || noContext) {
+            if (expiredOnReplay) cart.current = snapshot(version: 8);
+            // Ricostruzione dell'app e dei provider. Il processo rimane lo stesso.
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pumpAndSettle();
+            session.container.dispose();
+            await open();
+            await tester.pumpAndSettle();
+            await tap('nav-cart');
+            expect(checkout.orderRequests, hasLength(1));
+            await tap('cart-recover-order');
+          } else {
+            await tap('storefront-status-action');
+          }
+          expect(checkout.orderRequests, hasLength(2));
+          expect(checkout.orderRequests.first, checkout.orderRequests.last);
+          if (expiredOnReplay) {
+            expect(committed, isEmpty);
+            expect(draftStore.draft!.pendingOperation, isNull);
+            expect(
+              find.text('El resumen venció y debe validarse nuevamente.'),
+              findsOneWidget,
+            );
+            await tap('checkout-failure-action');
+            expect(byKey('catalog-search'), findsOneWidget);
+            return;
+          }
+        }
+        expect(committed, hasLength(1));
+        expect(
+          find.descendant(
+            of: byKey('checkout-order-authoritative-total'),
+            matching: find.text(r'$2.400'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text(checkoutTestOrderCode), findsWidgets);
+        expect(find.textContaining('Tienda Centro'), findsWidgets);
+        await tap('checkout-order-continue');
+        await tap('nav-orders');
+        await tap('order-card-$checkoutTestOrder');
+        expect(orders.detailRequests.single.orderId, checkoutTestOrder);
+        expect(byKey('order-detail-header'), findsOneWidget);
+        expect(find.text(checkoutTestOrderCode), findsWidgets);
+        expect(find.textContaining('Tienda Centro'), findsWidgets);
+        expect(find.text(r'$2.400'), findsWidgets);
+      },
+    );
+  }
+}

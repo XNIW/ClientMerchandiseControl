@@ -221,7 +221,9 @@ final class Task054StorefrontRpcFixture {
         'apiVersion': 'storefront.v1',
         'catalogVersion': 7,
         'query': parameters['p_query'],
-        'items': selected,
+        'items': [
+          for (final item in selected) {...item, 'relevanceScore': 100},
+        ],
         'nextCursor': null,
       };
     }

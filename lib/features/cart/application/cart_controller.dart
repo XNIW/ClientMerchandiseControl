@@ -291,8 +291,29 @@ final class CartController extends Notifier<CartState> {
     );
   }
 
-  Future<void> setQuantity(String publicationId, int quantity) {
+  Future<void> setQuantity(String publicationId, int quantity) =>
+      _changeQuantity(publicationId, quantity, relative: false);
+
+  Future<void> adjustQuantity(String publicationId, int delta) =>
+      _changeQuantity(publicationId, delta, relative: true);
+
+  Future<void> _changeQuantity(
+    String publicationId,
+    int value, {
+    required bool relative,
+  }) {
     return _withPublicationBusy(publicationId, (context) async {
+      var quantity = value;
+      if (relative) {
+        // Due tap nello stesso frame vedono la stessa riga. La base corretta
+        // è lo snapshot pubblicato dalla mutazione precedente nella coda.
+        final line = _requireSnapshot().items
+            .where((item) => item.publicationId == publicationId)
+            .firstOrNull;
+        if (line == null || (value > 0 && !line.isAvailable)) return;
+        quantity = line.quantity + value;
+        if (quantity < 1 || quantity > customerCartMaximumQuantity) return;
+      }
       if (quantity < 1 || quantity > customerCartMaximumQuantity) {
         throw const CartRepositoryException(CartFailureKind.invalidInput);
       }
@@ -317,7 +338,7 @@ final class CartController extends Notifier<CartState> {
         quantity: quantity,
         notice: CartNoticeKind.updated,
       );
-    });
+    }, queueWhileBusy: relative);
   }
 
   Future<void> remove(String publicationId) {
@@ -832,9 +853,10 @@ final class CartController extends Notifier<CartState> {
 
   Future<void> _withPublicationBusy(
     String publicationId,
-    Future<void> Function(_CartInvocationContext context) action,
-  ) {
-    if (state.busyPublicationIds.contains(publicationId)) {
+    Future<void> Function(_CartInvocationContext context) action, {
+    bool queueWhileBusy = false,
+  }) {
+    if (!queueWhileBusy && state.busyPublicationIds.contains(publicationId)) {
       return Future<void>.value();
     }
     final invocation = _captureContext();

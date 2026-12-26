@@ -6,6 +6,7 @@ import 'package:client_merchandise_control/features/account/presentation/account
 import 'package:client_merchandise_control/features/cart/presentation/cart_screen.dart';
 import 'package:client_merchandise_control/features/catalog/presentation/catalog_screen.dart';
 import 'package:client_merchandise_control/features/customer_notifications/application/customer_notification_providers.dart';
+import 'package:client_merchandise_control/features/favorites/presentation/favorites_screen.dart';
 import 'package:client_merchandise_control/features/home/presentation/home_screen.dart';
 import 'package:client_merchandise_control/features/shell/presentation/app_shell_screen.dart';
 import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
@@ -68,6 +69,22 @@ void main() {
       1,
     );
   });
+
+  testWidgets(
+    'i preferiti locali sono raggiungibili dal catalogo anche senza login',
+    (tester) async {
+      await tester.pumpWidget(buildApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('nav-catalog')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Favoritos'));
+      await tester.pumpAndSettle();
+      expect(find.byType(FavoritesScreen), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.byType(CatalogScreen), findsOneWidget);
+    },
+  );
 
   testWidgets('Ordini guest devia ad Account senza perdere il browsing', (
     tester,

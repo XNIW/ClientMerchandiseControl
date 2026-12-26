@@ -37,7 +37,11 @@ class CheckoutPaymentScreen extends ConsumerWidget {
         title: Text(l10n.checkoutPaymentScreenTitle),
         leading: IconButton(
           tooltip: MaterialLocalizations.of(context).backButtonTooltip,
-          onPressed: state.isBusy ? null : () => context.pop(),
+          onPressed: state.isBusy
+              ? null
+              : () => context.canPop()
+                    ? context.pop()
+                    : context.go(AppRoutes.checkoutLocation),
           icon: const Icon(Icons.arrow_back),
         ),
       ),
@@ -47,7 +51,9 @@ class CheckoutPaymentScreen extends ConsumerWidget {
               child: StorefrontEmptyState(
                 icon: Icons.receipt_long_outlined,
                 title: l10n.checkoutUnavailableTitle,
-                message: l10n.checkoutExpiredMessage,
+                message: state.failureKind == null
+                    ? l10n.checkoutExpiredMessage
+                    : checkoutFailureMessage(l10n, state.failureKind!),
                 actionLabel: l10n.checkoutBackAction,
                 onAction: () => context.go(AppRoutes.checkoutLocation),
               ),
@@ -132,7 +138,9 @@ class _PaymentBody extends ConsumerWidget {
                 if (pending) ...[
                   const SizedBox(height: AppSpacing.sm),
                   StorefrontStatusBanner(
-                    message: l10n.checkoutPaymentProcessing,
+                    message: state.isBusy
+                        ? l10n.checkoutPaymentProcessing
+                        : l10n.checkoutOrderUncertain,
                     icon: Icons.sync_outlined,
                   ),
                 ],
@@ -140,7 +148,7 @@ class _PaymentBody extends ConsumerWidget {
                 RadioGroup<CheckoutPaymentMethod>(
                   groupValue: state.selection.paymentMethod,
                   onChanged: (method) {
-                    if (!state.isBusy && method != null) {
+                    if (!state.isBusy && !pending && method != null) {
                       ref
                           .read(checkoutControllerProvider.notifier)
                           .selectPaymentMethod(method);
@@ -152,6 +160,7 @@ class _PaymentBody extends ConsumerWidget {
                         Card(
                           key: ValueKey('payment-method-${option.method.name}'),
                           child: RadioListTile<CheckoutPaymentMethod>(
+                            enabled: !pending && !state.isBusy,
                             value: option.method,
                             secondary: Icon(checkoutPaymentIcon(option.method)),
                             title: Text(

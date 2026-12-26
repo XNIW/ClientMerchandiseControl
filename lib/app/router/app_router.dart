@@ -316,6 +316,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 
   ref.listen<AuthState>(authControllerProvider, (previous, next) {
     if (next is AuthAuthenticated &&
+        router.state.uri.path == AppRoutes.checkoutLocation) {
+      // Il cliente ha lasciato il login di un'altra sezione per acquistare.
+      pendingProtectedNotificationToken = null;
+      pendingProtectedOrderId = null;
+      pendingProtectedOrdersLocation = null;
+    }
+    if (next is AuthAuthenticated &&
         pendingProtectedNotificationToken != null) {
       final routeToken = pendingProtectedNotificationToken!;
       pendingProtectedNotificationToken = null;

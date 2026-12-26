@@ -6,6 +6,7 @@ import '../../../core/config/app_config.dart';
 import '../../../core/observability/observability_event.dart';
 import '../../../core/observability/observability_providers.dart';
 import '../../../core/time/app_scheduler.dart';
+import '../../account/application/customer_account_controller.dart';
 import '../../account/application/customer_account_providers.dart';
 import '../../account/domain/customer_account_models.dart';
 import '../../cart/application/cart_state.dart';
@@ -14,6 +15,7 @@ import '../../auth/application/auth_controller.dart';
 import '../../auth/domain/auth_state.dart';
 import '../../delivery_context/application/delivery_context_controller.dart';
 import '../../delivery_context/domain/delivery_context_models.dart';
+import '../../orders/application/customer_order_controller.dart';
 import '../domain/checkout_failure.dart';
 import '../domain/checkout_models.dart';
 import 'checkout_providers.dart';
@@ -36,8 +38,9 @@ final class CheckoutController extends Notifier<CheckoutState> {
   CheckoutState build() {
     _disposed = false;
     ref.onDispose(() {
+      // Riverpod esegue onDispose anche al rebuild di uno snapshot
+      // equivalente. Solo un cambio di contesto invalida il salvataggio.
       _disposed = true;
-      _generation++;
     });
     ref.listen(authControllerProvider, (previous, next) {
       String? owner(AuthState? value) => switch (value) {
@@ -112,6 +115,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
     if (sameOwnerShop &&
         rememberedPending?.kind == CheckoutPendingOperationKind.order) {
       // Un cambio del nuovo cart non avvia un replay parallelo dell'intent.
+      ++_generation;
       final active = _operation;
       final recovery = remembered!.copyWith(
         cart: cart?.shopSlug == shopSlug && cart?.source == CartSource.account
@@ -222,7 +226,8 @@ final class CheckoutController extends Notifier<CheckoutState> {
               '${deliveryContext.serviceabilityStatus.name}';
     final nextContext =
         '$shopSlug|${identity.subjectId}|${cart.version}|$addressRevision|'
-        '$deliveryRevision|$checkoutContextReady';
+        '$deliveryRevision|$checkoutContextReady|'
+        '${accountSnapshot == null ? accountState.status.name : 'loaded'}';
     if (_contextKey == nextContext && _lastState != null) {
       return _lastState!;
     }
@@ -265,6 +270,14 @@ final class CheckoutController extends Notifier<CheckoutState> {
       if (state.failureKind == CheckoutFailureKind.staleCart ||
           state.failureKind == CheckoutFailureKind.cartUnavailable) {
         await ref.read(checkoutCartRefreshProvider)();
+        return;
+      }
+      final account = ref.read(checkoutAccountStateProvider);
+      if (account.snapshot == null &&
+          (account.status == CustomerAccountStatus.failure ||
+              account.status == CustomerAccountStatus.offline) &&
+          state.cart?.isEmpty == false) {
+        await ref.read(checkoutAccountRetryProvider)();
         return;
       }
       final cart = state.cart;
@@ -410,7 +423,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
   }
 
   Future<void> previousStep() async {
-    if (state.isBusy || state.hasOrder) return;
+    if (state.isBusy || state.hasOrder || state.options == null) return;
     final previous = switch (state.step) {
       CheckoutStep.mode => null,
       CheckoutStep.destination => CheckoutStep.mode,
@@ -447,6 +460,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
         failureKind: null,
         notice: null,
       );
+      _publish(state.copyWith(isBusy: true));
       if (!await _persist(pendingState, context: context)) return;
       _publish(pendingState);
       await _executeCreate(pending, context);
@@ -480,6 +494,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
         failureKind: null,
         notice: null,
       );
+      _publish(state.copyWith(isBusy: true));
       if (!await _persist(pendingState, context: context)) return;
       _publish(pendingState);
       await _executeConfirm(pending, context);
@@ -500,26 +515,23 @@ final class CheckoutController extends Notifier<CheckoutState> {
           state.hasOrder) {
         return;
       }
-      final existing = state.pendingOperation;
-      final pending =
-          existing?.kind == CheckoutPendingOperationKind.order &&
-              existing?.quoteId == quote.id &&
-              existing?.expectedQuoteVersion == quote.quoteVersion &&
-              existing?.paymentMethod == state.selection.paymentMethod
-          ? existing!
-          : CheckoutPendingOperation(
-              kind: CheckoutPendingOperationKind.order,
-              idempotencyKey: ref.read(customerIdempotencyKeyFactoryProvider)(),
-              cartVersion: cart.version,
-              quoteId: quote.id,
-              expectedQuoteVersion: quote.quoteVersion,
-              paymentMethod: state.selection.paymentMethod,
-            );
+      // Un secondo tap può arrivare dopo un errore immediato e prima
+      // del rebuild. Solo l'azione esplicita di retry riusa il journal.
+      if (state.pendingOperation != null) return;
+      final pending = CheckoutPendingOperation(
+        kind: CheckoutPendingOperationKind.order,
+        idempotencyKey: ref.read(customerIdempotencyKeyFactoryProvider)(),
+        cartVersion: cart.version,
+        quoteId: quote.id,
+        expectedQuoteVersion: quote.quoteVersion,
+        paymentMethod: state.selection.paymentMethod,
+      );
       final pendingState = state.copyWith(
         pendingOperation: pending,
         failureKind: null,
         notice: null,
       );
+      _publish(state.copyWith(isBusy: true));
       if (!await _persist(pendingState, context: context)) return;
       _publish(pendingState);
       await _executeOrder(pending, context);
@@ -609,6 +621,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
           if (!currentScope()) {
             return;
           }
+          ref.invalidate(checkoutRecoveryProvider);
           final cart = ref.read(checkoutCartStateProvider);
           final addresses =
               ref.read(checkoutAccountStateProvider).snapshot?.addresses ??
@@ -651,7 +664,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
     if (context == null) return Future<void>.value();
     return _serialize(() async {
       if (!_isCurrentContext(context)) return;
-      if (_hasPendingOrder) return;
+      if (_hasPendingOrder || state.options == null) return;
       try {
         await ref
             .read(checkoutDraftStoreProvider)
@@ -660,6 +673,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
               shopSlug: context.shopSlug,
             );
         if (!_isCurrentContext(context)) return;
+        ref.invalidate(checkoutRecoveryProvider);
         _publish(
           state.copyWith(
             step: CheckoutStep.mode,
@@ -739,6 +753,20 @@ final class CheckoutController extends Notifier<CheckoutState> {
       }
       if (!_isCurrentContext(context)) return;
       if (!checkoutContextReady) {
+        final account = ref.read(checkoutAccountStateProvider);
+        if (account.snapshot == null &&
+            (account.status == CustomerAccountStatus.failure ||
+                account.status == CustomerAccountStatus.offline)) {
+          _publish(
+            CheckoutState.failure(
+              failureKind: account.status == CustomerAccountStatus.offline
+                  ? CheckoutFailureKind.offline
+                  : CheckoutFailureKind.unavailable,
+              cart: cart,
+            ),
+          );
+          return;
+        }
         _publish(
           CheckoutState.loading(
             cart: cart,
@@ -772,6 +800,16 @@ final class CheckoutController extends Notifier<CheckoutState> {
         addresses,
         deliveryContext,
       );
+      final previous = draft?.selection;
+      final sameDestination =
+          previous == null ||
+          (previous.mode == selection.mode &&
+              previous.pickupPointId == selection.pickupPointId &&
+              previous.addressId == selection.addressId &&
+              previous.slotId == selection.slotId &&
+              (previous.deliveryContextVersion == null ||
+                  previous.deliveryContextVersion ==
+                      selection.deliveryContextVersion));
       CheckoutQuote? quote;
       CheckoutFailureKind? restoreFailure;
       if (draft?.quoteId != null) {
@@ -787,7 +825,14 @@ final class CheckoutController extends Notifier<CheckoutState> {
           quote = response.quote;
           if (quote == null) {
             restoreFailure = _failureFor(response.status);
-          } else if (quote.cartVersion != cart.version) {
+          } else if (quote.cartVersion != cart.version ||
+              !sameDestination ||
+              quote.fulfillmentMode != selection.mode ||
+              quote.addressId != selection.addressId ||
+              quote.pickupPointId != selection.pickupPointId ||
+              quote.slotId != selection.slotId ||
+              (selection.mode == CheckoutFulfillmentMode.delivery &&
+                  quote.deliveryZoneId != deliveryContext?.deliveryZoneId)) {
             quote = null;
             restoreFailure = CheckoutFailureKind.staleCart;
           } else if (quote.isExpired) {
@@ -803,7 +848,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
         quote,
       );
       final pendingOperation = _sanitizePendingOperation(
-        draft?.pendingOperation,
+        sameDestination ? draft?.pendingOperation : null,
         cartVersion: cart.version,
         selection: selection,
         quote: quote,
@@ -1206,6 +1251,13 @@ final class CheckoutController extends Notifier<CheckoutState> {
         );
         await _persistAndPublish(receipt, context);
         if (!_isCurrentContext(context)) return;
+        // La Home può aver già caricato la cronologia prima di questo ordine.
+        // La sua rilettura è indipendente dalla conferma e dal carrello.
+        if (ref.exists(customerOrderControllerProvider)) {
+          unawaited(
+            ref.read(customerOrderControllerProvider.notifier).refresh(),
+          );
+        }
         await ref.read(checkoutCartRefreshProvider)();
         return;
       }
@@ -1220,10 +1272,17 @@ final class CheckoutController extends Notifier<CheckoutState> {
         if (!_isCurrentContext(context)) return;
         final quote = quoteResponse.quote;
         final changed = state.copyWith(
+          status: state.options == null
+              ? CheckoutViewStatus.failure
+              : CheckoutViewStatus.ready,
           quote: quote,
           order: null,
           pendingOperation: null,
-          failureKind: quote == null ? CheckoutFailureKind.staleCart : null,
+          failureKind: quote == null
+              ? CheckoutFailureKind.staleCart
+              : state.options == null
+              ? CheckoutFailureKind.conflict
+              : null,
           notice: quote == null ? null : CheckoutNoticeKind.quoteChanged,
           isBusy: false,
         );
@@ -1237,11 +1296,10 @@ final class CheckoutController extends Notifier<CheckoutState> {
         state.copyWith(
           failureKind: error.kind,
           isBusy: false,
-          pendingOperation:
-              error.kind == CheckoutFailureKind.timeout ||
-                  error.kind == CheckoutFailureKind.offline
-              ? pending
-              : null,
+          // Una risposta non interpretabile o una sessione scaduta al retry
+          // non escludono un commit precedente. Solo un esito tipizzato
+          // può chiudere il journal di questa richiesta.
+          pendingOperation: pending,
         ),
       );
     }
@@ -1253,7 +1311,22 @@ final class CheckoutController extends Notifier<CheckoutState> {
   ) async {
     if (!_isCurrentContext(context)) return;
     final failure = _failureForOrder(response.status);
+    // Il replay precede il caricamento delle opzioni. In caso di rifiuto
+    // il cliente può ricaricare il flusso o tornare al catalogo.
     final next = state.copyWith(
+      status: state.options == null
+          ? CheckoutViewStatus.failure
+          : CheckoutViewStatus.ready,
+      quote: switch (failure) {
+        CheckoutFailureKind.expired ||
+        CheckoutFailureKind.staleCart ||
+        CheckoutFailureKind.cartUnavailable ||
+        CheckoutFailureKind.invalidAddress ||
+        CheckoutFailureKind.slotUnavailable ||
+        CheckoutFailureKind.unsupportedZone ||
+        CheckoutFailureKind.notFound => null,
+        _ => state.quote,
+      },
       order: null,
       pendingOperation: null,
       failureKind: failure,
@@ -1290,11 +1363,13 @@ final class CheckoutController extends Notifier<CheckoutState> {
   }
 
   Future<void> _replaceDraftState(CheckoutState next) async {
-    if (_hasPendingOrder) return;
+    if (_hasPendingOrder || state.isBusy) return;
     final context = _captureContext();
-    if (context != null && await _persist(next, context: context)) {
-      _publish(next);
-    }
+    if (context == null) return;
+    await _serialize(() async {
+      _publish(state.copyWith(isBusy: true));
+      await _persistAndPublish(next, context);
+    });
   }
 
   Future<void> _persistAndPublish(
@@ -1324,7 +1399,9 @@ final class CheckoutController extends Notifier<CheckoutState> {
               updatedAt: ref.read(checkoutClockProvider)(),
             ),
           );
-      return _isCurrentContext(context);
+      if (!_isCurrentContext(context)) return false;
+      ref.invalidate(checkoutRecoveryProvider);
+      return true;
     } on Object {
       if (!_isCurrentContext(context)) return false;
       _publish(

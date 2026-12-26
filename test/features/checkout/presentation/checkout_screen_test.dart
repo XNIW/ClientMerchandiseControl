@@ -34,6 +34,7 @@ void main() {
   Widget buildApp({
     required FakeCheckoutRepository repository,
     bool authenticated = true,
+    bool initialDelivery = false,
     Locale locale = const Locale('es', 'CL'),
     ThemeMode themeMode = ThemeMode.light,
     TextScaler textScaler = TextScaler.noScaling,
@@ -97,7 +98,10 @@ void main() {
               : const CustomerAccountState.signedOut(),
         ),
         deliveryContextControllerProvider.overrideWith(
-          () => TestDeliveryContextController(authenticated: authenticated),
+          () => TestDeliveryContextController(
+            authenticated: authenticated,
+            initialDelivery: initialDelivery,
+          ),
         ),
         checkoutCartRefreshProvider.overrideWithValue(() async {}),
         checkoutRepositoryProvider.overrideWithValue(repository),
@@ -124,6 +128,37 @@ void main() {
       ),
     );
   }
+
+  testWidgets('la prenotazione non eredita il costo della consegna', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      buildApp(
+        repository: FakeCheckoutRepository(
+          options: checkoutTestOptions(withReservationSlot: true),
+        ),
+        initialDelivery: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final key in [
+      'checkout-mode-reservation',
+      'checkout-next-mode',
+      'checkout-pickup-$checkoutTestPoint',
+      'checkout-next-destination',
+      'checkout-slot-53000000-0000-4000-8000-000000000033',
+      'checkout-next-slot',
+    ]) {
+      final target = find.byKey(ValueKey(key));
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    expect(find.byKey(const ValueKey('checkout-create-quote')), findsOneWidget);
+    expect(find.text(r'$4.900'), findsNothing);
+    expect(find.text(r'$0'), findsWidgets);
+  });
 
   for (final failureSource in [
     'journalRead',

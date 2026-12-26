@@ -168,6 +168,24 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('due incrementi prima del nuovo frame si sommano', (
+    tester,
+  ) async {
+    final store = _FakeGuestCartStore(snapshot: _cartSnapshot(quantity: 2));
+    await tester.pumpWidget(buildApp(store: store));
+    await tester.pumpAndSettle();
+    final increase = find.byKey(ValueKey('cart-increase-$_publicationId'));
+    await tester.ensureVisible(increase);
+    await tester.pump();
+    await tester.tap(increase);
+    await tester.tap(increase);
+    await tester.pumpAndSettle();
+
+    expect(store.quantityCalls, [3, 4]);
+    expect(find.text('Cantidad: 4'), findsOneWidget);
+    expect(find.text(r'$4.800'), findsWidgets);
+  });
+
   testWidgets('incremento e remove aggiornano lo storage locale', (
     tester,
   ) async {

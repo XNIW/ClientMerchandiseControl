@@ -20,6 +20,7 @@ import '../../account/application/customer_account_controller.dart';
 import '../../account/application/customer_account_providers.dart';
 import '../../account/domain/customer_account_models.dart';
 import '../../checkout/application/checkout_controller.dart';
+import '../../checkout/application/checkout_providers.dart';
 import '../../checkout/domain/checkout_failure.dart';
 import '../../delivery_context/domain/delivery_context_models.dart';
 import '../../reservations/presentation/reservation_hold_panel.dart';
@@ -45,18 +46,7 @@ class CartScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final l10n = AppLocalizations.of(context);
     final state = ref.watch(cartControllerProvider);
-    ref.listen<CartState>(cartControllerProvider, (previous, next) {
-      final notice = next.notice;
-      if (notice == null || previous?.notice == notice) return;
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          SnackBar(content: Text(cartNoticeMessage(l10n, notice))),
-        );
-      ref.read(cartControllerProvider.notifier).clearNotice();
-    });
     final snapshot = state.snapshot;
     final hasItems = snapshot != null && snapshot.items.isNotEmpty;
     return SafeArea(
@@ -87,6 +77,8 @@ class CartScreen extends ConsumerWidget {
 
   Future<void> _confirmClear(BuildContext context, WidgetRef ref) async {
     final l10n = AppLocalizations.of(context);
+    final original = ref.read(cartControllerProvider);
+    final owner = ref.read(customerAccountIdentityProvider)?.subjectId;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -105,7 +97,12 @@ class CartScreen extends ConsumerWidget {
         ],
       ),
     );
-    if (confirmed == true) {
+    if (confirmed == true &&
+        context.mounted &&
+        identical(ref.read(cartControllerProvider), original) &&
+        ref.read(customerAccountIdentityProvider)?.subjectId == owner &&
+        ref.read(appConfigProvider).storefrontShopSlug ==
+            original.snapshot?.shopSlug) {
       await _handleCartMutation(
         () => ref.read(cartControllerProvider.notifier).clear(),
       );
@@ -130,34 +127,41 @@ class _CartBody extends ConsumerWidget {
         ),
       );
     }
-    if (snapshot == null) {
+    if (snapshot == null || (snapshot.isEmpty && state.failureKind != null)) {
       final isUnconfigured = state.failureKind == CartFailureKind.invalidInput;
       return StorefrontPage(
-        child: StorefrontEmptyState(
-          icon: isUnconfigured
-              ? Icons.shopping_cart_outlined
-              : Icons.cloud_off_outlined,
-          title: isUnconfigured ? l10n.cartEmptyTitle : l10n.cartTitle,
-          message: isUnconfigured
-              ? l10n.cartEmptyMessage
-              : cartFailureMessage(
-                  l10n,
-                  state.failureKind ?? CartFailureKind.unexpected,
-                ),
-          actionLabel: isUnconfigured
-              ? l10n.cartExploreCatalog
-              : l10n.cartRetryAction,
-          actionKey: ValueKey(
-            isUnconfigured ? 'cart-explore-catalog' : 'cart-retry',
-          ),
-          onAction: isUnconfigured
-              ? () => context.go(AppRoutes.catalogLocation)
-              : ref.read(cartControllerProvider.notifier).retry,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (state.isAuthenticated) const _OrderRecovery(),
+            StorefrontEmptyState(
+              icon: isUnconfigured
+                  ? Icons.shopping_cart_outlined
+                  : Icons.cloud_off_outlined,
+              title: isUnconfigured ? l10n.cartEmptyTitle : l10n.cartTitle,
+              message: isUnconfigured
+                  ? l10n.cartEmptyMessage
+                  : cartFailureMessage(
+                      l10n,
+                      state.failureKind ?? CartFailureKind.unexpected,
+                    ),
+              actionLabel: isUnconfigured
+                  ? l10n.cartExploreCatalog
+                  : l10n.cartRetryAction,
+              actionKey: ValueKey(
+                isUnconfigured ? 'cart-explore-catalog' : 'cart-retry',
+              ),
+              onAction: isUnconfigured
+                  ? () => context.go(AppRoutes.catalogLocation)
+                  : ref.read(cartControllerProvider.notifier).retry,
+            ),
+          ],
         ),
       );
     }
     if (snapshot.items.isEmpty) {
       return _EmptyCartContent(
+        authenticated: state.isAuthenticated,
         featured: ref.watch(homeControllerProvider).data?.featured ?? const [],
       );
     }
@@ -181,6 +185,8 @@ class _CartBody extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (state.isAuthenticated)
+                    const _OrderRecovery(pendingOnly: true),
                   _CartContextHeader(
                     contextValue: ref
                         .watch(cartDeliveryContextStateProvider)
@@ -244,8 +250,56 @@ class _CartBody extends ConsumerWidget {
   }
 }
 
+class _OrderRecovery extends ConsumerWidget {
+  const _OrderRecovery({this.pendingOnly = false});
+
+  final bool pendingOnly;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final recovery = ref.watch(checkoutRecoveryProvider);
+    final l10n = AppLocalizations.of(context);
+    if (recovery.hasError) {
+      return StorefrontStatusBanner(
+        message: l10n.checkoutUnexpectedError,
+        icon: Icons.warning_amber_outlined,
+        actionLabel: l10n.cartRetryAction,
+        onAction: () => ref.invalidate(checkoutRecoveryProvider),
+      );
+    }
+    final result = recovery.asData?.value;
+    if (result == null) return const SizedBox.shrink();
+    final pending = result == CheckoutRecovery.pending;
+    if (pendingOnly && !pending) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (pending)
+          StorefrontStatusBanner(
+            message: l10n.checkoutOrderUncertain,
+            icon: Icons.receipt_long_outlined,
+          ),
+        FilledButton.icon(
+          key: const ValueKey('cart-recover-order'),
+          onPressed: () => context.push(AppRoutes.checkoutLocation),
+          icon: const Icon(Icons.receipt_long_outlined),
+          label: Text(
+            pending ? l10n.checkoutCheckOrder : l10n.checkoutViewReceipt,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.md),
+      ],
+    );
+  }
+}
+
 class _EmptyCartContent extends StatelessWidget {
-  const _EmptyCartContent({required this.featured});
+  const _EmptyCartContent({
+    required this.featured,
+    required this.authenticated,
+  });
+
+  final bool authenticated;
 
   final List<StorefrontProductSummary> featured;
 
@@ -256,6 +310,7 @@ class _EmptyCartContent extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (authenticated) const _OrderRecovery(),
           StorefrontEmptyState(
             icon: Icons.shopping_cart_outlined,
             title: l10n.cartEmptyTitle,
@@ -317,7 +372,7 @@ class _CartContextHeader extends StatelessWidget {
         l10n.deliveryContextTemporarilyUnavailable,
       null => l10n.deliveryContextInvalid,
     };
-    final fee = contextValue?.estimatedFeeClp;
+    final fee = pickup ? 0 : contextValue?.estimatedFeeClp;
     final slotStart = contextValue?.earliestSlotStartsAt;
     final slotEnd = contextValue?.earliestSlotEndsAt;
     final detail = slotStart == null || slotEnd == null
@@ -503,10 +558,7 @@ class _CartLineCard extends ConsumerWidget {
                               : () => _handleCartMutation(
                                   () => ref
                                       .read(cartControllerProvider.notifier)
-                                      .setQuantity(
-                                        line.publicationId,
-                                        line.quantity - 1,
-                                      ),
+                                      .adjustQuantity(line.publicationId, -1),
                                 ),
                         ),
                         SizedBox(
@@ -533,10 +585,7 @@ class _CartLineCard extends ConsumerWidget {
                               : () => _handleCartMutation(
                                   () => ref
                                       .read(cartControllerProvider.notifier)
-                                      .setQuantity(
-                                        line.publicationId,
-                                        line.quantity + 1,
-                                      ),
+                                      .adjustQuantity(line.publicationId, 1),
                                 ),
                         ),
                         TextButton.icon(
@@ -612,7 +661,9 @@ class _CartSummary extends ConsumerWidget {
     final snapshot = state.snapshot!;
     final deliveryContext = ref.watch(cartDeliveryContextStateProvider).context;
     final contextReady = deliveryContext?.isCheckoutReady ?? false;
-    final feeClp = deliveryContext?.estimatedFeeClp;
+    final feeClp = deliveryContext?.mode == CustomerDeliveryMode.pickup
+        ? 0
+        : deliveryContext?.estimatedFeeClp;
     final savingsClp = snapshot.items.fold<int>(0, (total, line) {
       final compareAt = line.compareAtPriceClp;
       return total +
@@ -655,6 +706,11 @@ class _CartSummary extends ConsumerWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
+                          if (state.notice case final notice?)
+                            Semantics(
+                              liveRegion: true,
+                              child: Text(cartNoticeMessage(l10n, notice)),
+                            ),
                           Semantics(
                             key: const ValueKey('cart-subtotal'),
                             label: label,
@@ -709,7 +765,11 @@ class _CartSummary extends ConsumerWidget {
                           ),
                           _CartMoneyRow(
                             label: l10n.checkoutEstimatedTotalLabel,
-                            value: contextReady
+                            value:
+                                contextReady &&
+                                    (deliveryContext?.mode !=
+                                            CustomerDeliveryMode.delivery ||
+                                        feeClp != null)
                                 ? _formatter.format(
                                     snapshot.subtotalClp + (feeClp ?? 0),
                                   )

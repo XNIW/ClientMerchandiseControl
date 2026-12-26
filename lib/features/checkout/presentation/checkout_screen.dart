@@ -193,7 +193,10 @@ class _CheckoutFlow extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final controller = ref.read(checkoutControllerProvider.notifier);
     return PopScope<void>(
-      canPop: state.step == CheckoutStep.mode || state.hasOrder,
+      canPop:
+          state.step == CheckoutStep.mode ||
+          state.hasOrder ||
+          state.pendingOperation?.kind == CheckoutPendingOperationKind.order,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop && !state.isBusy) controller.previousStep();
       },
@@ -536,9 +539,9 @@ class _ReviewStep extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final formatter = ClpCurrencyFormatter();
     final cart = state.cart!;
-    final fee = state.selection.mode == CheckoutFulfillmentMode.reservation
-        ? 0
-        : state.deliveryContext?.estimatedFeeClp ?? 0;
+    final fee = state.selection.mode == CheckoutFulfillmentMode.delivery
+        ? state.deliveryContext?.estimatedFeeClp
+        : 0;
     return _StepSection(
       title: l10n.checkoutReviewTitle,
       message: l10n.checkoutReviewMessage,
@@ -619,11 +622,11 @@ class _ReviewStep extends ConsumerWidget {
           ),
           _MoneyRow(
             label: l10n.checkoutDeliveryFeeLabel,
-            value: formatter.format(fee),
+            value: fee == null ? '—' : formatter.format(fee),
           ),
           _MoneyRow(
             label: l10n.checkoutEstimatedTotalLabel,
-            value: formatter.format(cart.subtotalClp + fee),
+            value: fee == null ? '—' : formatter.format(cart.subtotalClp + fee),
             emphasized: true,
           ),
         ],
@@ -646,6 +649,14 @@ class _ConfirmationStep extends StatelessWidget {
       return _OrderReceipt(
         order: order,
         timeZone: state.options?.timeZone ?? 'UTC',
+      );
+    }
+    if (state.pendingOperation?.kind == CheckoutPendingOperationKind.order) {
+      return StorefrontStatusBanner(
+        message: state.isBusy
+            ? l10n.checkoutPaymentProcessing
+            : l10n.checkoutOrderUncertain,
+        icon: Icons.sync_outlined,
       );
     }
     final quote = state.quote;
@@ -1063,6 +1074,7 @@ class _CheckoutActions extends ConsumerWidget {
         action: () async {
           final prepared = await controller.prepareCheckoutFromCart();
           if (!context.mounted || !prepared) return;
+          ScaffoldMessenger.of(context).clearSnackBars();
           context.go(AppRoutes.catalogLocation);
         },
       ),
@@ -1079,7 +1091,10 @@ class _CheckoutActions extends ConsumerWidget {
         key: 'checkout-open-payment',
         label: l10n.checkoutContinuePaymentAction,
         enabled: true,
-        action: () async => context.push(AppRoutes.checkoutPaymentLocation),
+        action: () async {
+          ScaffoldMessenger.of(context).clearSnackBars();
+          await context.push<void>(AppRoutes.checkoutPaymentLocation);
+        },
       ),
       CheckoutStep.confirmation when quote?.isExpired ?? true => (
         key: 'checkout-restart',

@@ -45,6 +45,9 @@ CustomerOrderCard orderTestCard({
 }
 
 CustomerOrderDetail orderTestDetail({
+  String publicationId = orderTestPublication,
+  DateTime? placedAt,
+  CustomerOrderFulfillment? fulfillment,
   String id = orderTestOrder,
   String code = orderTestCode,
   CustomerOrderStatus status = CustomerOrderStatus.confirmed,
@@ -57,7 +60,7 @@ CustomerOrderDetail orderTestDetail({
       CustomerOrderFulfillmentMode.pickup,
 }) {
   final server = serverTime ?? orderTestNow;
-  final placed = orderTestNow.subtract(const Duration(minutes: 2));
+  final placed = placedAt ?? orderTestNow.subtract(const Duration(minutes: 2));
   final timeline = <CustomerOrderTimelineEvent>[
     CustomerOrderTimelineEvent(
       version: 1,
@@ -79,20 +82,22 @@ CustomerOrderDetail orderTestDetail({
     status: status,
     version: version,
     shopSlug: orderTestShop,
-    fulfillment: CustomerOrderFulfillment(
-      mode: fulfillmentMode,
-      destinationTitle: 'Tienda Centro',
-      destinationLines: const ['Calle Pública 123', 'Santiago, RM'],
-      slotLabel: 'Hoy 10:00–12:00',
-      slotStartsAt: orderTestNow.add(const Duration(hours: 1)),
-      slotEndsAt: orderTestNow.add(const Duration(hours: 3)),
-    ),
+    fulfillment:
+        fulfillment ??
+        CustomerOrderFulfillment(
+          mode: fulfillmentMode,
+          destinationTitle: 'Tienda Centro',
+          destinationLines: const ['Calle Pública 123', 'Santiago, RM'],
+          slotLabel: 'Hoy 10:00–12:00',
+          slotStartsAt: orderTestNow.add(const Duration(hours: 1)),
+          slotEndsAt: orderTestNow.add(const Duration(hours: 3)),
+        ),
     subtotalClp: 2400,
     deliveryFeeClp: 0,
     totalClp: 2400,
-    items: const [
+    items: [
       CustomerOrderLine(
-        publicationId: orderTestPublication,
+        publicationId: publicationId,
         publicName: 'Café público',
         quantity: 2,
         unitPriceClp: 1200,

@@ -30,6 +30,7 @@ Future<({ProviderContainer container, RouteFixtureAuthRepository auth})>
 openCustomerSessionRoute(
   WidgetTester tester, {
   required String location,
+  Locale locale = const Locale('en'),
   CustomerOrderRepository? orderRepository,
   List<Override> overrides = const [],
 }) async {
@@ -75,7 +76,7 @@ openCustomerSessionRoute(
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
-      child: const ClientMerchandiseControlApp(locale: Locale('en')),
+      child: ClientMerchandiseControlApp(locale: locale),
     ),
   );
   // Le risposte lasciate pendenti intenzionalmente non consentono pumpAndSettle.

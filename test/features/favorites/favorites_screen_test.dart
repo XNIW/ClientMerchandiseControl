@@ -12,6 +12,7 @@ import 'package:client_merchandise_control/features/storefront/domain/storefront
 import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -40,6 +41,16 @@ void main() {
           )
           .label,
       contains('Quitar de favoritos'),
+    );
+
+    expect(
+      tester
+          .getSemantics(
+            find.byKey(const ValueKey('remove-favorite-$_publicationId')),
+          )
+          .getSemanticsData()
+          .hasAction(SemanticsAction.tap),
+      isTrue,
     );
 
     await tester.tap(find.byKey(ValueKey('add-to-cart-$_publicationId')));

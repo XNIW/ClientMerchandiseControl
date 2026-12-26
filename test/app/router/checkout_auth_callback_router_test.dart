@@ -13,6 +13,9 @@ import 'package:client_merchandise_control/features/cart/domain/cart_models.dart
 import 'package:client_merchandise_control/features/checkout/application/checkout_providers.dart';
 import 'package:client_merchandise_control/features/orders/application/customer_order_providers.dart';
 import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
+import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
+import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_database.dart';
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -39,6 +42,11 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         appConfigProvider.overrideWithValue(_config()),
+        storefrontCacheDatabaseProvider.overrideWith((ref) {
+          final database = StorefrontCacheDatabase(NativeDatabase.memory());
+          ref.onDispose(database.close);
+          return database;
+        }),
         authRepositoryFactoryProvider.overrideWithValue(
           (config) async => repository,
         ),
@@ -61,9 +69,11 @@ void main() {
       await repository.dispose();
     });
     final router = container.read(appRouterProvider);
-    router.go(AppRoutes.checkoutLocation);
-
+    router.go(AppRoutes.ordersLocationForFilter('active'));
     await tester.pumpWidget(_app(container, router));
+    await tester.pumpAndSettle();
+    expect(router.state.uri.path, AppRoutes.accountLocation);
+    router.go(AppRoutes.checkoutLocation);
     await tester.pumpAndSettle();
     expect(router.state.uri.path, AppRoutes.checkoutLocation);
     await tester.tap(find.byKey(const ValueKey('checkout-google-sign-in')));
@@ -97,6 +107,11 @@ void main() {
     final container = ProviderContainer(
       overrides: [
         appConfigProvider.overrideWithValue(_config()),
+        storefrontCacheDatabaseProvider.overrideWith((ref) {
+          final database = StorefrontCacheDatabase(NativeDatabase.memory());
+          ref.onDispose(database.close);
+          return database;
+        }),
         authRepositoryFactoryProvider.overrideWithValue(
           (config) async => repository,
         ),

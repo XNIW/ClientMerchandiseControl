@@ -1344,7 +1344,10 @@ void main() {
         ),
       );
     final tracking = FakeDeliveryTrackingRepository()
-      ..snapshot = trackingLiveSnapshot(orderId: orderTestOrder);
+      ..snapshot = trackingLiveSnapshot(
+        orderId: orderTestOrder,
+        orderStatusVersion: 2,
+      );
     var mapFactories = 0;
     final identity = AuthenticatedCustomer.fromUntrustedIdentity(
       subjectId: orderTestOwner,
@@ -1403,6 +1406,7 @@ void main() {
       tracking.stream.add(
         trackingLiveSnapshot(
           orderId: orderTestOrder,
+          orderStatusVersion: 2,
           version: 5,
           freshness: 'stale',
         ),

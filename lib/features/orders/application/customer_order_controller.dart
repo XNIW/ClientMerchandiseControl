@@ -22,6 +22,7 @@ final class CustomerOrdersState {
     this.cachedAt,
     this.selectedOrderId,
     this.selectedOrder,
+    this.minimumDetailVersion = 0,
     this.failure,
     this.isRefreshing = false,
     this.isLoadingMore = false,
@@ -43,6 +44,7 @@ final class CustomerOrdersState {
   final DateTime? cachedAt;
   final String? selectedOrderId;
   final CustomerOrderDetail? selectedOrder;
+  final int minimumDetailVersion;
   final CustomerOrderFailureKind? failure;
   final bool isRefreshing;
   final bool isLoadingMore;
@@ -53,6 +55,8 @@ final class CustomerOrdersState {
 
   bool get hasMore => nextCursor != null;
   bool get hasCachedData => orders.isNotEmpty || selectedOrder != null;
+  bool get isDetailStale =>
+      selectedOrder != null && selectedOrder!.version < minimumDetailVersion;
 
   CustomerOrdersState copyWith({
     CustomerOrdersStatus? status,
@@ -61,6 +65,7 @@ final class CustomerOrdersState {
     Object? cachedAt = _customerOrdersUnset,
     Object? selectedOrderId = _customerOrdersUnset,
     Object? selectedOrder = _customerOrdersUnset,
+    int? minimumDetailVersion,
     Object? failure = _customerOrdersUnset,
     bool? isRefreshing,
     bool? isLoadingMore,
@@ -84,6 +89,7 @@ final class CustomerOrdersState {
       selectedOrder: identical(selectedOrder, _customerOrdersUnset)
           ? this.selectedOrder
           : selectedOrder as CustomerOrderDetail?,
+      minimumDetailVersion: minimumDetailVersion ?? this.minimumDetailVersion,
       failure: identical(failure, _customerOrdersUnset)
           ? this.failure
           : failure as CustomerOrderFailureKind?,
@@ -178,7 +184,7 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
         final merged = <String, CustomerOrderCard>{
           for (final order in _lastState?.orders ?? const <CustomerOrderCard>[])
             order.id: order,
-          for (final order in page.orders) order.id: order,
+          for (final order in _newestCards(page.orders)) order.id: order,
         }.values.toList(growable: false);
         final cachedOrders = merged
             .take(customerOrderMaximumCachedCards)
@@ -225,17 +231,47 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
     });
   }
 
-  Future<void> openOrder(String orderId, {bool forceRefresh = false}) {
+  Future<void> openOrder(
+    String orderId, {
+    bool forceRefresh = false,
+    int? trackingStatusVersion,
+  }) {
     final generation = _generation;
     return _serialized(() async {
       final subjectId = _subjectId;
       final shopSlug = _shopSlug;
       if (subjectId == null || shopSlug == null) return;
+      // Un evento in coda non deve riaprire un ordine lasciato dal cliente.
+      // Una lettura già conclusa può aver coperto anche le versioni successive.
+      final selected = _lastState?.selectedOrder;
+      if (trackingStatusVersion != null &&
+          (selected == null ||
+              selected.id != orderId ||
+              selected.version >= trackingStatusVersion ||
+              selected.fulfillment.mode !=
+                  CustomerOrderFulfillmentMode.delivery)) {
+        return;
+      }
       final cached = _cache?.details[orderId];
+      // Se il dettaglio tarda, un refresh manuale non può dimenticare una
+      // versione già nota della consegna e riabilitare azioni ormai scadute.
+      var minimumVersion = _lastState?.selectedOrderId == orderId
+          ? _lastState!.minimumDetailVersion
+          : 0;
+      if (trackingStatusVersion != null &&
+          trackingStatusVersion > minimumVersion) {
+        minimumVersion = trackingStatusVersion;
+      }
+      for (final card in _lastState?.orders ?? const <CustomerOrderCard>[]) {
+        if (card.id == orderId && card.version > minimumVersion) {
+          minimumVersion = card.version;
+        }
+      }
       _publish(
         (_lastState ?? const CustomerOrdersState.loading()).copyWith(
           selectedOrderId: orderId,
           selectedOrder: cached,
+          minimumDetailVersion: minimumVersion,
           isDetailLoading: forceRefresh || cached == null,
           failure: null,
         ),
@@ -251,6 +287,12 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
             _lastState?.selectedOrderId != orderId) {
           return;
         }
+        if (detail.version < (cached?.version ?? 0) ||
+            detail.version < minimumVersion) {
+          throw const CustomerOrderRepositoryException(
+            CustomerOrderFailureKind.versionConflict,
+          );
+        }
         _rememberDetail(detail, subjectId: subjectId, shopSlug: shopSlug);
         if (!await _saveCache(
           generation: generation,
@@ -264,6 +306,7 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
           _lastState!.copyWith(
             status: CustomerOrdersStatus.ready,
             selectedOrder: detail,
+            orders: _replaceCard(_lastState!.orders, detail),
             isDetailLoading: false,
             failure: null,
             cachedAt: _cache!.cachedAt,
@@ -308,6 +351,7 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
       if (subjectId == null ||
           shopSlug == null ||
           detail == null ||
+          _lastState?.isDetailStale == true ||
           _lastState?.isCancelling == true ||
           !detail.cancellation.allowed) {
         return;
@@ -410,7 +454,8 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
                 .read(customerOrderRepositoryProvider)
                 .loadOrder(shopSlug: shopSlug, orderId: detail.id);
             if (_isCurrent(subjectId, shopSlug, generation) &&
-                _lastState?.selectedOrderId == detail.id) {
+                _lastState?.selectedOrderId == detail.id &&
+                latest.version >= detail.version) {
               _rememberDetail(latest, subjectId: subjectId, shopSlug: shopSlug);
               if (!await _saveCache(
                 generation: generation,
@@ -447,6 +492,7 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
       current.copyWith(
         selectedOrderId: null,
         selectedOrder: null,
+        minimumDetailVersion: 0,
         isDetailLoading: false,
         isCancelling: false,
         failure: null,
@@ -488,6 +534,7 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
               nextCursor: cached.nextCursor,
               cachedAt: cached.cachedAt,
               selectedOrderId: selectedOrderId,
+              minimumDetailVersion: current?.minimumDetailVersion ?? 0,
               selectedOrder:
                   current?.selectedOrder ??
                   (selectedOrderId == null
@@ -530,7 +577,8 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
         return;
       }
       final previous = _currentCache(subjectId, shopSlug);
-      final visibleIds = page.orders.map((order) => order.id).toSet();
+      final orders = _newestCards(page.orders);
+      final visibleIds = orders.map((order) => order.id).toSet();
       final retainedDetails = <String, CustomerOrderDetail>{
         for (final entry in previous.details.entries)
           if (visibleIds.contains(entry.key) ||
@@ -540,7 +588,7 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
       _cache = CustomerOrderCacheSnapshot(
         ownerSubjectId: subjectId,
         shopSlug: shopSlug,
-        orders: page.orders,
+        orders: orders,
         details: retainedDetails,
         nextCursor: page.nextCursor,
         pendingCancellation: previous.pendingCancellation,
@@ -558,7 +606,7 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
       _publish(
         (_lastState ?? const CustomerOrdersState.loading()).copyWith(
           status: CustomerOrdersStatus.ready,
-          orders: page.orders,
+          orders: orders,
           nextCursor: page.nextCursor,
           cachedAt: _cache!.cachedAt,
           selectedOrder: selectedId == null
@@ -635,6 +683,25 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
     );
   }
 
+  List<CustomerOrderCard> _newestCards(List<CustomerOrderCard> page) {
+    final visible = {
+      for (final order in _lastState?.orders ?? const <CustomerOrderCard>[])
+        order.id: order,
+    };
+    return page
+        .map((order) {
+          final current = visible[order.id];
+          final best = current != null && current.version > order.version
+              ? current
+              : order;
+          final detail = _cache?.details[order.id];
+          return detail != null && detail.version > best.version
+              ? CustomerOrderCard.fromDetail(detail)
+              : best;
+        })
+        .toList(growable: false);
+  }
+
   List<CustomerOrderCard> _replaceCard(
     List<CustomerOrderCard> orders,
     CustomerOrderDetail detail,
@@ -642,7 +709,7 @@ final class CustomerOrderController extends Notifier<CustomerOrdersState> {
     if (!orders.any((order) => order.id == detail.id)) return orders;
     return orders
         .map(
-          (order) => order.id == detail.id
+          (order) => order.id == detail.id && order.version <= detail.version
               ? CustomerOrderCard.fromDetail(detail)
               : order,
         )

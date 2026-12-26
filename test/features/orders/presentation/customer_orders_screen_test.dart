@@ -11,6 +11,7 @@ import 'package:client_merchandise_control/features/delivery_tracking/domain/del
 import 'package:client_merchandise_control/features/delivery_tracking/presentation/delivery_live_map.dart';
 import 'package:client_merchandise_control/features/orders/application/customer_order_controller.dart';
 import 'package:client_merchandise_control/features/orders/application/customer_order_providers.dart';
+import 'package:client_merchandise_control/features/orders/domain/customer_order_failure.dart';
 import 'package:client_merchandise_control/features/orders/domain/customer_order_models.dart';
 import 'package:client_merchandise_control/features/orders/presentation/order_detail_screen.dart';
 import 'package:client_merchandise_control/features/orders/presentation/orders_screen.dart';
@@ -24,6 +25,278 @@ import '../customer_order_test_support.dart';
 import '../../delivery_tracking/delivery_tracking_test_support.dart';
 
 void main() {
+  testWidgets(
+    'il refresh manuale conserva la versione terminale attesa e blocca annullamento fino al dettaglio aggiornato',
+    (tester) async {
+      const delivery = CustomerOrderFulfillmentMode.delivery;
+      final previous = orderTestDetail(fulfillmentMode: delivery);
+      final repository = FakeCustomerOrderRepository()
+        ..detailOutcomes.addAll([
+          previous,
+          previous,
+          previous,
+          orderTestDetail(
+            status: CustomerOrderStatus.completed,
+            version: 2,
+            fulfillmentMode: delivery,
+            cancellationAllowed: false,
+          ),
+        ]);
+      final tracking = FakeDeliveryTrackingRepository()
+        ..snapshot = _trackingWithoutLiveMap(
+          mode: DeliveryTrackingMode.statusOnly,
+          orderStatus: 'completed',
+        );
+      final harness = _Harness(
+        repository: repository,
+        trackingRepository: tracking,
+        initialLocation: AppRoutes.orderLocation(orderTestOrder),
+      );
+      addTearDown(harness.dispose);
+      addTearDown(tracking.stream.close);
+      await tester.pumpWidget(harness.app());
+      await tester.pumpAndSettle();
+      final refresh = find.byKey(const ValueKey('order-detail-refresh'));
+      final error = find.byKey(const ValueKey('order-detail-error'));
+      expect(error, findsOneWidget);
+      await tester.tap(refresh.hitTestable());
+      await tester.pumpAndSettle();
+      expect(error, findsOneWidget);
+      expect(find.byKey(const ValueKey('order-cancel-button')), findsNothing);
+      await harness.container
+          .read(customerOrderControllerProvider.notifier)
+          .cancelSelectedOrder();
+      expect(repository.cancelRequests, isEmpty);
+      await tester.tap(refresh.hitTestable());
+      await tester.pumpAndSettle();
+      expect(error, findsNothing);
+      expect(find.text('Completado'), findsNWidgets(2));
+      expect(repository.detailRequests, hasLength(4));
+    },
+  );
+
+  testWidgets(
+    'aggiornamento manuale senza chiavi e feed vecchio non fanno retrocedere lo stato',
+    (tester) async {
+      const delivery = CustomerOrderFulfillmentMode.delivery;
+      final repository = FakeCustomerOrderRepository()
+        ..detailOutcomes.addAll([
+          orderTestDetail(fulfillmentMode: delivery),
+          orderTestDetail(
+            status: CustomerOrderStatus.outForDelivery,
+            version: 2,
+            fulfillmentMode: delivery,
+            cancellationAllowed: false,
+          ),
+        ]);
+      final tracking = FakeDeliveryTrackingRepository()
+        ..snapshot = _trackingWithoutLiveMap(
+          mode: DeliveryTrackingMode.statusOnly,
+          orderStatus: 'confirmed',
+          orderStatusVersion: 1,
+        );
+      final harness = _Harness(
+        repository: repository,
+        trackingRepository: tracking,
+        initialLocation: AppRoutes.orderLocation(orderTestOrder),
+      );
+      addTearDown(harness.dispose);
+      addTearDown(tracking.stream.close);
+      await tester.pumpWidget(harness.app());
+      await tester.pumpAndSettle();
+      final stale = tracking.snapshot;
+      tracking.snapshot = trackingLiveSnapshot(
+        orderId: orderTestOrder,
+        orderStatusVersion: 2,
+      );
+      final refresh = find.byKey(const ValueKey('delivery-tracking-retry'));
+      expect(find.text('Actualizaciones de estado'), findsOneWidget);
+      expect(refresh, findsOneWidget);
+      await tester.ensureVisible(refresh);
+      await tester.pumpAndSettle();
+      await tester.tap(refresh.hitTestable());
+      await tester.pumpAndSettle();
+      expect(tracking.loadCalls, 2);
+      expect(find.textContaining('El mapa no está disponible'), findsOneWidget);
+      expect(find.textContaining('Entrega estimada'), findsOneWidget);
+      expect(find.byKey(const ValueKey('delivery-live-map')), findsNothing);
+      tracking.stream.add(stale);
+      tracking.stream.add(
+        trackingLiveSnapshot(
+          orderId: orderTestOrder,
+          version: 5,
+          orderStatusVersion: 2,
+          freshness: 'stale',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('La ubicación no se está actualizando'), findsOneWidget);
+      expect(find.text('En reparto'), findsNWidgets(2));
+      expect(repository.detailRequests, hasLength(2));
+      expect(find.textContaining('-33.446'), findsNothing);
+      expect(tracking.stream.hasListener, isTrue);
+    },
+  );
+
+  testWidgets(
+    'un errore di sessione nel dettaglio non lascia il caricamento infinito',
+    (tester) async {
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      final repository = FakeCustomerOrderRepository()
+        ..detailOutcomes.add(
+          const CustomerOrderRepositoryException(
+            CustomerOrderFailureKind.unauthorized,
+          ),
+        );
+      final harness = _Harness(
+        repository: repository,
+        initialLocation: AppRoutes.orderLocation(orderTestOrder),
+      );
+      addTearDown(harness.dispose);
+      await tester.pumpWidget(
+        harness.app(textScaler: const TextScaler.linear(2)),
+      );
+      await _pumpUntil(
+        tester,
+        find.byKey(const ValueKey('order-detail-retry')),
+      );
+      expect(
+        harness.container.read(customerOrderControllerProvider).failure,
+        CustomerOrderFailureKind.unauthorized,
+      );
+      expect(find.byKey(const ValueKey('order-detail-loading')), findsNothing);
+      expect(find.textContaining('Inicia sesión nuevamente'), findsOneWidget);
+      final retry = find.byKey(const ValueKey('order-detail-retry'));
+      await tester.ensureVisible(retry);
+      await tester.pumpAndSettle();
+      await tester.tap(retry.hitTestable());
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('order-detail-timeline')),
+        findsOneWidget,
+      );
+      expect(repository.detailRequests, hasLength(2));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final onResume in [false, true]) {
+    testWidgets(
+      'consegna senza chiavi aggiorna cronologia e lista dopo ${onResume ? "resume" : "join"}',
+      (tester) async {
+        const delivery = CustomerOrderFulfillmentMode.delivery;
+        final repository = FakeCustomerOrderRepository()
+          ..listOutcomes.add(
+            orderTestPage(orders: [orderTestCard(fulfillmentMode: delivery)]),
+          )
+          ..detailOutcomes.addAll([
+            orderTestDetail(fulfillmentMode: delivery),
+            orderTestDetail(
+              status: CustomerOrderStatus.completed,
+              version: 2,
+              fulfillmentMode: delivery,
+              cancellationAllowed: false,
+            ),
+          ]);
+        final tracking = FakeDeliveryTrackingRepository()
+          ..snapshot = _trackingWithoutLiveMap(
+            mode: DeliveryTrackingMode.statusOnly,
+            orderStatus: 'confirmed',
+            orderStatusVersion: 1,
+          );
+        final harness = _Harness(
+          repository: repository,
+          trackingRepository: tracking,
+          initialLocation: AppRoutes.orderLocation(orderTestOrder),
+        );
+        addTearDown(harness.dispose);
+        addTearDown(tracking.stream.close);
+        await tester.pumpWidget(harness.app());
+        await tester.pumpAndSettle();
+        expect(repository.detailRequests, hasLength(1));
+        expect(find.byKey(const ValueKey('delivery-live-map')), findsNothing);
+        expect(find.textContaining('Entrega estimada'), findsOneWidget);
+        expect(find.text('Confirmado'), findsWidgets);
+        final stale = tracking.snapshot;
+        if (onResume) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.paused,
+          );
+          await tester.pump();
+          expect(tracking.stream.hasListener, isFalse);
+        }
+        tracking.snapshot = _trackingWithoutLiveMap(
+          mode: DeliveryTrackingMode.statusOnly,
+          orderStatus: 'completed',
+        );
+        if (onResume) {
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+        } else {
+          tracking.subscriptionCallbacks.single!();
+        }
+        await tester.pumpAndSettle();
+        expect(repository.detailRequests, hasLength(2));
+        expect(tracking.stream.hasListener, isFalse);
+        tracking.stream.add(stale);
+        await tester.pumpAndSettle();
+        for (final key in ['order-detail-header', 'order-detail-timeline']) {
+          expect(
+            find.descendant(
+              of: find.byKey(ValueKey(key)),
+              matching: find.text('Completado'),
+            ),
+            findsOneWidget,
+          );
+        }
+        expect(
+          find.byKey(const ValueKey('delivery-tracking-card')),
+          findsNothing,
+        );
+        expect(find.byKey(const ValueKey('order-cancel-button')), findsNothing);
+        final back = find.byKey(const ValueKey('order-back-to-list'));
+        await tester.ensureVisible(back);
+        await tester.pumpAndSettle();
+        await tester.tap(back.hitTestable());
+        await tester.pumpAndSettle();
+        expect(find.byType(OrderDetailScreen), findsNothing);
+        expect(
+          find.byKey(const ValueKey('order-card-$orderTestOrder')),
+          findsOneWidget,
+        );
+        expect(find.text('Completado'), findsWidgets);
+        expect(repository.detailRequests, hasLength(2));
+      },
+    );
+  }
+
+  testWidgets('lista vuota offre il catalogo a testo 200% su schermo piccolo', (
+    tester,
+  ) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.binding.setSurfaceSize(const Size(320, 568));
+    final repository = FakeCustomerOrderRepository()
+      ..listOutcomes.add(orderTestPage(orders: []));
+    final harness = _Harness(repository: repository);
+    addTearDown(harness.dispose);
+    await tester.pumpWidget(
+      harness.app(textScaler: const TextScaler.linear(2)),
+    );
+    await tester.pumpAndSettle();
+    final explore = find.byKey(const ValueKey('orders-explore-catalog'));
+    await tester.ensureVisible(explore);
+    await tester.pumpAndSettle();
+    await tester.tap(explore.hitTestable());
+    await tester.pumpAndSettle();
+    expect(
+      harness.router.routeInformationProvider.value.uri.path,
+      AppRoutes.catalogLocation,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('lista accessibile apre il dettaglio owner-scoped', (
     tester,
   ) async {
@@ -185,7 +458,10 @@ void main() {
           ),
         );
       final trackingRepository = FakeDeliveryTrackingRepository()
-        ..snapshot = trackingLiveSnapshot(orderId: orderTestOrder);
+        ..snapshot = trackingLiveSnapshot(
+          orderId: orderTestOrder,
+          orderStatusVersion: 2,
+        );
       final mapAdapter = FakeDeliveryMapAdapter();
       final harness = _Harness(
         repository: orderRepository,
@@ -227,6 +503,7 @@ void main() {
       trackingRepository.stream.add(
         trackingLiveSnapshot(
           orderId: orderTestOrder,
+          orderStatusVersion: 2,
           version: 5,
           freshness: 'stale',
         ),
@@ -265,6 +542,7 @@ void main() {
         (
           snapshot: trackingLiveSnapshot(
             orderId: orderTestOrder,
+            orderStatusVersion: 2,
             orderStatus: 'ready',
           ),
           label: 'Repartidor en vivo',
@@ -334,7 +612,10 @@ void main() {
           ),
         );
       final trackingRepository = FakeDeliveryTrackingRepository()
-        ..snapshot = trackingLiveSnapshot(orderId: orderTestOrder);
+        ..snapshot = trackingLiveSnapshot(
+          orderId: orderTestOrder,
+          orderStatusVersion: 2,
+        );
       final harness = _Harness(
         repository: orderRepository,
         trackingRepository: trackingRepository,
@@ -366,7 +647,11 @@ void main() {
       addTearDown(() => debugOnRebuildDirtyWidget = previousRebuildCallback);
 
       trackingRepository.stream.add(
-        trackingLiveSnapshot(orderId: orderTestOrder, version: 5),
+        trackingLiveSnapshot(
+          orderId: orderTestOrder,
+          version: 5,
+          orderStatusVersion: 2,
+        ),
       );
       await tester.pump();
 
@@ -413,7 +698,10 @@ void main() {
           DeliveryTrackingFailureKind.offline,
         );
       final trackingCache = MemoryDeliveryTrackingCache()
-        ..snapshot = trackingLiveSnapshot(orderId: orderTestOrder);
+        ..snapshot = trackingLiveSnapshot(
+          orderId: orderTestOrder,
+          orderStatusVersion: 2,
+        );
       final harness = _Harness(
         repository: orderRepository,
         trackingRepository: trackingRepository,
@@ -476,7 +764,10 @@ void main() {
           ),
         );
       final trackingRepository = FakeDeliveryTrackingRepository()
-        ..snapshot = trackingLiveSnapshot(orderId: orderTestOrder);
+        ..snapshot = trackingLiveSnapshot(
+          orderId: orderTestOrder,
+          orderStatusVersion: 2,
+        );
       final harness = _Harness(
         repository: orderRepository,
         trackingRepository: trackingRepository,
@@ -631,6 +922,10 @@ final class _Harness {
          initialLocation: initialLocation,
          routes: [
            GoRoute(
+             path: AppRoutes.catalogLocation,
+             builder: (context, state) => const Scaffold(),
+           ),
+           GoRoute(
              path: AppRoutes.accountLocation,
              builder: (context, state) => const Scaffold(body: Text('account')),
            ),
@@ -679,10 +974,12 @@ final class _Harness {
 
 DeliveryTrackingSnapshot _trackingWithoutLiveMap({
   required DeliveryTrackingMode mode,
+  String orderStatus = 'ready',
+  int orderStatusVersion = 2,
 }) => DeliveryTrackingSnapshot(
   orderId: orderTestOrder,
-  orderStatus: 'ready',
-  orderStatusVersion: 2,
+  orderStatus: orderStatus,
+  orderStatusVersion: orderStatusVersion,
   fulfillmentMode: 'delivery',
   trackingMode: mode,
   trackingState: DeliveryTrackingState.awaitingAssignment,

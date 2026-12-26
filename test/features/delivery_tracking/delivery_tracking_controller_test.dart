@@ -343,6 +343,67 @@ void main() {
     },
   );
 
+  for (final outcome in ['terminale', 'timeout', 'revoca']) {
+    test(
+      'evento intermedio durante la lettura post-join, esito $outcome',
+      () async {
+        final repository = _SubscriptionReconcileRaceRepository();
+        final cache = MemoryDeliveryTrackingCache();
+        final scheduler = ManualAppScheduler(start: trackingTestNow);
+        final container = _container(
+          repository: repository,
+          cache: cache,
+          scheduler: scheduler,
+          clock: scheduler.now,
+        );
+        addTearDown(() async {
+          container.dispose();
+          await repository.stream.close();
+        });
+        await container
+            .read(deliveryTrackingControllerProvider.notifier)
+            .open(trackingTestOrder);
+        repository.onSubscribed!();
+        await repository.reconciliationStarted.future;
+        repository.stream.add(trackingLiveSnapshot(version: 5));
+        await _waitFor(container, (state) => state.snapshot?.version == 5);
+        await _flush();
+        if (outcome == 'terminale') {
+          repository.reconciliation.complete(_terminalSnapshot(version: 6));
+        } else {
+          repository.reconciliation.completeError(
+            DeliveryTrackingRepositoryException(
+              outcome == 'revoca'
+                  ? DeliveryTrackingFailureKind.unauthorized
+                  : DeliveryTrackingFailureKind.timeout,
+            ),
+          );
+        }
+        await _flush();
+        final state = container.read(deliveryTrackingControllerProvider);
+        expect(state.isPollingFallback, isFalse);
+        if (outcome == 'revoca') {
+          expect(state.failure, DeliveryTrackingFailureKind.unauthorized);
+          expect(state.snapshot, isNull);
+          expect(cache.snapshot, isNull);
+        } else {
+          expect(state.status, DeliveryTrackingStatus.ready);
+          expect(state.failure, isNull);
+          expect(state.snapshot?.version, outcome == 'terminale' ? 6 : 5);
+          expect(cache.snapshot?.isTerminal, outcome == 'terminale');
+        }
+        if (outcome != 'timeout') {
+          expect(state.snapshot?.courierCoordinate, isNull);
+          expect(repository.stream.hasListener, isFalse);
+          expect(scheduler.activeTaskCount, 0);
+        }
+        scheduler.advance(const Duration(minutes: 2));
+        await _flush();
+        expect(repository.loadCalls, 2);
+      },
+    );
+  }
+
   for (final terminal in [false, true]) {
     test(
       'join reconciliation timeout retries on fallback until authoritative read (terminal: $terminal)',

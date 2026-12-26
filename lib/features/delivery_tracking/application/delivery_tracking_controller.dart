@@ -84,6 +84,11 @@ final deliveryTrackingControllerProvider =
       DeliveryTrackingController.new,
     );
 
+final class _JoinReconciliation {
+  bool reading = false;
+  bool receivedNewerEvent = false;
+}
+
 final class DeliveryTrackingController
     extends Notifier<DeliveryTrackingViewState> {
   StreamSubscription<DeliveryTrackingSnapshot>? _subscription;
@@ -95,7 +100,7 @@ final class DeliveryTrackingController
   String? _orderId;
   var _generation = 0;
   var _subscriptionEpoch = 0;
-  Object? _pendingReconciliation;
+  _JoinReconciliation? _pendingReconciliation;
   var _reconnectAttempt = 0;
   var _disposed = false;
   var _foreground = true;
@@ -311,9 +316,10 @@ final class DeliveryTrackingController
   Future<void> _load(
     int generation,
     String orderId, {
-    Object? reconciliation,
+    _JoinReconciliation? reconciliation,
   }) async {
-    if (!_isCurrent(generation, orderId, reconciliation: reconciliation)) {
+    if (reconciliation?.reading == true ||
+        !_isCurrent(generation, orderId, reconciliation: reconciliation)) {
       return;
     }
     _expireCurrentFreshness();
@@ -321,6 +327,7 @@ final class DeliveryTrackingController
     final shopSlug = _shopSlug;
     if (subjectId == null || shopSlug == null) return;
     final cache = ref.read(deliveryTrackingCacheProvider);
+    reconciliation?.reading = true;
     try {
       final snapshot = await ref
           .read(deliveryTrackingRepositoryProvider)
@@ -386,6 +393,14 @@ final class DeliveryTrackingController
         await Future.wait([stopRuntime, purgeCache]);
         return;
       }
+      final retryable =
+          failure == DeliveryTrackingFailureKind.offline ||
+          failure == DeliveryTrackingFailureKind.timeout ||
+          failure == DeliveryTrackingFailureKind.unavailable;
+      if (retryable && reconciliation?.receivedNewerEvent == true) {
+        _markRealtimeHealthy();
+        return;
+      }
       final hasSnapshot = state.snapshot != null;
       _publish(
         state.copyWith(
@@ -400,15 +415,14 @@ final class DeliveryTrackingController
           isPollingFallback: state.isPollingFallback,
         ),
       );
-      if (reconciliation != null &&
-          (failure == DeliveryTrackingFailureKind.offline ||
-              failure == DeliveryTrackingFailureKind.timeout ||
-              failure == DeliveryTrackingFailureKind.unavailable)) {
+      if (reconciliation != null && retryable) {
         // The channel is joined, but the authoritative read did not close the
         // gap. Retry on the existing fallback cadence, without another
         // immediate request. A successful read or newer feed stops this timer.
         _startPollingFallback(generation, orderId, immediate: false);
       }
+    } finally {
+      reconciliation?.reading = false;
     }
   }
 
@@ -443,7 +457,7 @@ final class DeliveryTrackingController
             // REST before the acknowledged join cannot see updates committed in
             // the interval before the channel began receiving them. A rejoin
             // on the same watch also opens a new gap with its own token.
-            final reconciliation = Object();
+            final reconciliation = _JoinReconciliation();
             _pendingReconciliation = reconciliation;
             unawaited(
               _load(generation, orderId, reconciliation: reconciliation),
@@ -471,7 +485,13 @@ final class DeliveryTrackingController
                 reconciliation != null &&
                 isCurrentSubscription() &&
                 identical(_pendingReconciliation, reconciliation)) {
-              _markRealtimeHealthy();
+              // Un evento intermedio non sostituisce la risposta in volo.
+              // Potrebbe ancora arrivare uno stato terminale o una revoca.
+              if (reconciliation.reading) {
+                reconciliation.receivedNewerEvent = true;
+              } else {
+                _markRealtimeHealthy();
+              }
             }
           },
           onError: (Object _) {
@@ -566,7 +586,7 @@ final class DeliveryTrackingController
     required String shopSlug,
     bool realtimeHealthy = false,
     bool authoritative = false,
-    Object? reconciliation,
+    _JoinReconciliation? reconciliation,
   }) async {
     final previous = _snapshotCommitTail;
     final turn = Completer<void>();
@@ -808,7 +828,7 @@ final class DeliveryTrackingController
     int generation,
     String orderId, {
     int? subscriptionEpoch,
-    Object? reconciliation,
+    _JoinReconciliation? reconciliation,
   }) =>
       !_disposed &&
       generation == _generation &&

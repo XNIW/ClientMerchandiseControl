@@ -99,29 +99,38 @@ class _OrdersBody extends ConsumerWidget {
         ),
       );
     }
-    if (state.status == CustomerOrdersStatus.failure && state.orders.isEmpty) {
-      return StorefrontEmptyState(
-        icon: Icons.receipt_long_outlined,
-        title: l10n.ordersError,
-        message: customerOrderFailureMessage(l10n, state.failure),
-        actionLabel: l10n.ordersRetry,
-        actionKey: const ValueKey('orders-retry'),
-        onAction: controller.retry,
-      );
-    }
     if (state.orders.isEmpty) {
+      final failed =
+          state.status == CustomerOrdersStatus.failure ||
+          state.status == CustomerOrdersStatus.offline;
       return RefreshIndicator.adaptive(
         onRefresh: controller.refresh,
         child: ListView(
           key: const ValueKey('orders-empty-scroll'),
           physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(AppSpacing.lg),
           children: [
-            SizedBox(
-              height: MediaQuery.sizeOf(context).height * 0.65,
-              child: StorefrontEmptyState(
-                icon: Icons.receipt_long_outlined,
-                title: l10n.ordersEmptyTitle,
-                message: l10n.ordersEmptyMessage,
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: AppSizes.contentMaxWidth,
+                ),
+                child: StorefrontEmptyState(
+                  icon: Icons.receipt_long_outlined,
+                  title: failed ? l10n.ordersError : l10n.ordersEmptyTitle,
+                  message: failed
+                      ? customerOrderFailureMessage(l10n, state.failure)
+                      : l10n.ordersEmptyMessage,
+                  actionLabel: failed
+                      ? l10n.ordersRetry
+                      : l10n.homeExploreCatalog,
+                  actionKey: ValueKey(
+                    failed ? 'orders-retry' : 'orders-explore-catalog',
+                  ),
+                  onAction: failed
+                      ? controller.retry
+                      : () => context.go(AppRoutes.catalogLocation),
+                ),
               ),
             ),
           ],

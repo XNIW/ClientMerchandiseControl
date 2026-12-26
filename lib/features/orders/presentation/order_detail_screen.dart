@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../../app/design_system/theme/storefront_semantic_colors.dart';
+import '../../../app/design_system/tokens/app_breakpoints.dart';
 import '../../../app/design_system/tokens/app_radii.dart';
 import '../../../app/design_system/tokens/app_sizes.dart';
 import '../../../app/design_system/tokens/app_spacing.dart';
@@ -47,7 +48,12 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen>
     _orderController = ref.read(customerOrderControllerProvider.notifier);
     _trackingController = ref.read(deliveryTrackingControllerProvider.notifier);
     WidgetsBinding.instance.addObserver(this);
-    scheduleMicrotask(() => _orderController.openOrder(widget.orderId));
+    final orderId = widget.orderId;
+    scheduleMicrotask(() {
+      if (mounted && widget.orderId == orderId) {
+        unawaited(_orderController.openOrder(orderId));
+      }
+    });
   }
 
   @override
@@ -55,9 +61,13 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.orderId != widget.orderId) {
       _trackingOpenOrderId = null;
+      final orderId = widget.orderId;
       scheduleMicrotask(() async {
+        if (!mounted || widget.orderId != orderId) return;
         await _trackingController.close();
-        if (mounted) await _orderController.openOrder(widget.orderId);
+        if (mounted && widget.orderId == orderId) {
+          await _orderController.openOrder(orderId);
+        }
       });
     }
   }
@@ -81,6 +91,30 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen>
     final l10n = AppLocalizations.of(context);
     final state = ref.watch(customerOrderControllerProvider);
     final controller = ref.read(customerOrderControllerProvider.notifier);
+    // Il feed segnala il cambio di versione. Solo il dettaglio autorevole
+    // contiene la cronologia completa, lo snapshot e le azioni consentite.
+    ref.listen(
+      deliveryTrackingControllerProvider.select((tracking) {
+        final snapshot = tracking.snapshot;
+        if (!tracking.isForeground ||
+            tracking.status != DeliveryTrackingStatus.ready ||
+            snapshot == null ||
+            snapshot.orderId != widget.orderId) {
+          return null;
+        }
+        return snapshot.orderStatusVersion;
+      }),
+      (_, version) {
+        if (version == null) return;
+        unawaited(
+          controller.openOrder(
+            widget.orderId,
+            forceRefresh: true,
+            trackingStatusVersion: version,
+          ),
+        );
+      },
+    );
     ref.listen<CustomerOrdersState>(customerOrderControllerProvider, (
       previous,
       next,
@@ -113,7 +147,7 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen>
       if (_trackingOpenOrderId != trackingKey) {
         _trackingOpenOrderId = trackingKey;
         scheduleMicrotask(() {
-          if (!mounted) return;
+          if (!mounted || _trackingOpenOrderId != trackingKey) return;
           unawaited(
             terminal
                 ? _trackingController.close(clearCache: true)
@@ -154,7 +188,9 @@ class _OrderDetailScreenState extends ConsumerState<OrderDetailScreen>
         top: false,
         child: detail == null
             ? _OrderDetailUnavailable(
-                isLoading: !selectedMatches || state.isDetailLoading,
+                isLoading:
+                    state.isDetailLoading ||
+                    (!selectedMatches && state.failure == null),
                 state: state,
                 onRetry: () =>
                     controller.openOrder(widget.orderId, forceRefresh: true),
@@ -190,15 +226,18 @@ class _OrderDetailUnavailable extends StatelessWidget {
         ),
       );
     }
-    return StorefrontEmptyState(
-      icon: Icons.receipt_long_outlined,
-      title: state.failure == CustomerOrderFailureKind.notFound
-          ? l10n.ordersNotFound
-          : l10n.ordersError,
-      message: customerOrderFailureMessage(l10n, state.failure),
-      actionLabel: l10n.ordersRetry,
-      actionKey: const ValueKey('order-detail-retry'),
-      onAction: onRetry,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(AppSpacing.lg),
+      child: StorefrontEmptyState(
+        icon: Icons.receipt_long_outlined,
+        title: state.failure == CustomerOrderFailureKind.notFound
+            ? l10n.ordersNotFound
+            : l10n.ordersError,
+        message: customerOrderFailureMessage(l10n, state.failure),
+        actionLabel: l10n.ordersRetry,
+        actionKey: const ValueKey('order-detail-retry'),
+        onAction: onRetry,
+      ),
     );
   }
 }
@@ -244,11 +283,16 @@ class _OrderDetailBody extends ConsumerWidget {
                     ),
                     const SizedBox(height: AppSpacing.md),
                   ],
-                  if (state.failure != null) ...[
+                  if (state.failure != null ||
+                      (state.isDetailStale && !state.isDetailLoading)) ...[
                     _DetailBanner(
                       key: const ValueKey('order-detail-error'),
                       icon: Icons.error_outline,
-                      message: customerOrderFailureMessage(l10n, state.failure),
+                      message: customerOrderFailureMessage(
+                        l10n,
+                        state.failure ??
+                            CustomerOrderFailureKind.versionConflict,
+                      ),
                     ),
                     const SizedBox(height: AppSpacing.md),
                   ],
@@ -288,7 +332,7 @@ class _OrderDetailBody extends ConsumerWidget {
                     const SizedBox(height: AppSpacing.md),
                     CustomerOrderReviewsCard(orderId: detail.id),
                   ],
-                  if (detail.cancellation.allowed) ...[
+                  if (detail.cancellation.allowed && !state.isDetailStale) ...[
                     const SizedBox(height: AppSpacing.md),
                     _CancellationCard(
                       detail: detail,
@@ -327,14 +371,22 @@ class _DeliveryTrackingSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final state = ref.watch(deliveryTrackingControllerProvider);
+    final map = ref.watch(deliveryMapConfigurationProvider);
     final ownerAuthenticated =
         ref.watch(deliveryTrackingIdentityProvider) != null;
     return _DeliveryTrackingCard(
       detail: detail,
       state: state,
       ownerAuthenticated: ownerAuthenticated,
-      onRetry: () =>
-          ref.read(deliveryTrackingControllerProvider.notifier).refresh(),
+      mapConfigured: map.enabled && map.nativeConfigurationPresent,
+      onRetry: () {
+        final controller = ref.read(
+          deliveryTrackingControllerProvider.notifier,
+        );
+        return state.orderId == detail.id
+            ? controller.refresh()
+            : controller.open(detail.id, forceRefresh: true);
+      },
     );
   }
 }
@@ -349,6 +401,37 @@ bool _isPreDeliveryCustomerOrderStatus(CustomerOrderStatus status) =>
     status == CustomerOrderStatus.accepted ||
     status == CustomerOrderStatus.preparing ||
     status == CustomerOrderStatus.ready;
+
+bool _stackOrderFields(BuildContext context) =>
+    MediaQuery.sizeOf(context).width < AppBreakpoints.narrow ||
+    MediaQuery.textScalerOf(context).scale(1) > 1.3;
+
+class _OrderFields extends StatelessWidget {
+  const _OrderFields({required this.leading, required this.trailing});
+
+  final Widget leading;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    if (_stackOrderFields(context)) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          leading,
+          const SizedBox(height: AppSpacing.xs),
+          trailing,
+        ],
+      );
+    }
+    return Row(
+      children: [
+        Expanded(child: leading),
+        trailing,
+      ],
+    );
+  }
+}
 
 class _OrderHeader extends StatelessWidget {
   const _OrderHeader({required this.detail});
@@ -366,56 +449,50 @@ class _OrderHeader extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Semantics(
-                    header: true,
-                    child: Text(
-                      detail.code,
-                      style: Theme.of(context).textTheme.headlineSmall
-                          ?.copyWith(
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.4,
-                          ),
-                    ),
+            _OrderFields(
+              leading: Semantics(
+                header: true,
+                child: Text(
+                  detail.code,
+                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.4,
                   ),
                 ),
-                CustomerOrderStatusChip(status: detail.status),
-              ],
+              ),
+              trailing: CustomerOrderStatusChip(status: detail.status),
             ),
             const SizedBox(height: AppSpacing.md),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    l10n.ordersPlacedAt(
-                      customerOrderDate(
-                        context,
-                        detail.placedAt,
-                        timeZone: detail.timeZone,
-                      ),
-                    ),
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
+            _OrderFields(
+              leading: Text(
+                l10n.ordersPlacedAt(
+                  customerOrderDate(
+                    context,
+                    detail.placedAt,
+                    timeZone: detail.timeZone,
                   ),
                 ),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      l10n.ordersTotalLabel,
-                      style: Theme.of(context).textTheme.labelMedium,
-                    ),
-                    Text(
-                      formatter.format(detail.totalClp),
-                      style: Theme.of(context).textTheme.headlineSmall
-                          ?.copyWith(fontWeight: FontWeight.w900),
-                    ),
-                  ],
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
-              ],
+              ),
+              trailing: Column(
+                crossAxisAlignment: _stackOrderFields(context)
+                    ? CrossAxisAlignment.start
+                    : CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    l10n.ordersTotalLabel,
+                    style: Theme.of(context).textTheme.labelMedium,
+                  ),
+                  Text(
+                    formatter.format(detail.totalClp),
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ],
         ),
@@ -487,21 +564,30 @@ class _OrderLineRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final stacked = _stackOrderFields(context);
+    final total = Text(
+      formattedTotal,
+      style: Theme.of(
+        context,
+      ).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w700),
+    );
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        ExcludeSemantics(
-          child: Container(
-            width: AppSizes.minimumTouchTarget,
-            height: AppSizes.minimumTouchTarget,
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(AppRadii.surface),
+        if (!stacked) ...[
+          ExcludeSemantics(
+            child: Container(
+              width: AppSizes.minimumTouchTarget,
+              height: AppSizes.minimumTouchTarget,
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(AppRadii.surface),
+              ),
+              child: const Icon(Icons.inventory_2_outlined),
             ),
-            child: const Icon(Icons.inventory_2_outlined),
           ),
-        ),
-        const SizedBox(width: AppSpacing.md),
+          const SizedBox(width: AppSpacing.md),
+        ],
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -529,16 +615,11 @@ class _OrderLineRow extends StatelessWidget {
                   ),
                 ),
               ],
+              if (stacked) ...[const SizedBox(height: AppSpacing.xs), total],
             ],
           ),
         ),
-        const SizedBox(width: AppSpacing.sm),
-        Text(
-          formattedTotal,
-          style: Theme.of(
-            context,
-          ).textTheme.bodyLarge?.copyWith(fontWeight: FontWeight.w700),
-        ),
+        if (!stacked) ...[const SizedBox(width: AppSpacing.sm), total],
       ],
     );
   }
@@ -562,11 +643,9 @@ class _MoneyRow extends StatelessWidget {
             context,
           ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800)
         : Theme.of(context).textTheme.bodyMedium;
-    return Row(
-      children: [
-        Expanded(child: Text(label, style: style)),
-        Text(amount, style: style),
-      ],
+    return _OrderFields(
+      leading: Text(label, style: style),
+      trailing: Text(amount, style: style),
     );
   }
 }
@@ -576,13 +655,25 @@ class _DeliveryTrackingCard extends StatelessWidget {
     required this.detail,
     required this.state,
     required this.ownerAuthenticated,
+    required this.mapConfigured,
     required this.onRetry,
   });
 
   final CustomerOrderDetail detail;
   final DeliveryTrackingViewState state;
   final bool ownerAuthenticated;
+  final bool mapConfigured;
   final Future<void> Function() onRetry;
+
+  Widget _refreshButton(AppLocalizations l10n) => TextButton.icon(
+    key: const ValueKey('delivery-tracking-retry'),
+    onPressed: state.isRefreshing ? null : () => unawaited(onRetry()),
+    icon: const Icon(Icons.refresh),
+    label: Text(l10n.deliveryTrackingRetry),
+    style: TextButton.styleFrom(
+      minimumSize: const Size.fromHeight(AppSizes.minimumTouchTarget),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -597,7 +688,7 @@ class _DeliveryTrackingCard extends StatelessWidget {
             padding: const EdgeInsets.all(AppSpacing.lg),
             child:
                 state.status == DeliveryTrackingStatus.loading ||
-                    state.orderId != detail.id
+                    (state.orderId != detail.id && state.failure == null)
                 ? Semantics(
                     liveRegion: true,
                     label: l10n.deliveryTrackingLoading,
@@ -629,17 +720,7 @@ class _DeliveryTrackingCard extends StatelessWidget {
                         Text(l10n.deliveryTrackingCacheCleanupFailed),
                       ],
                       const SizedBox(height: AppSpacing.sm),
-                      TextButton.icon(
-                        key: const ValueKey('delivery-tracking-retry'),
-                        onPressed: () => unawaited(onRetry()),
-                        icon: const Icon(Icons.refresh),
-                        label: Text(l10n.deliveryTrackingRetry),
-                        style: TextButton.styleFrom(
-                          minimumSize: const Size.fromHeight(
-                            AppSizes.minimumTouchTarget,
-                          ),
-                        ),
-                      ),
+                      _refreshButton(l10n),
                     ],
                   ),
           ),
@@ -672,7 +753,7 @@ class _DeliveryTrackingCard extends StatelessWidget {
       l10n.deliveryTrackingTitle,
       modeLabel,
       customerOrderStatusLabel(l10n, detail.status),
-      freshnessLabel,
+      if (freshnessLabel != modeLabel) freshnessLabel,
     ].join('. ');
     final lastUpdatedLabel = snapshot.observedAt == null
         ? freshnessLabel
@@ -722,8 +803,10 @@ class _DeliveryTrackingCard extends StatelessWidget {
                           style: Theme.of(context).textTheme.titleMedium
                               ?.copyWith(fontWeight: FontWeight.w800),
                         ),
-                        const SizedBox(height: AppSpacing.xs),
-                        Text(freshnessLabel),
+                        if (freshnessLabel != modeLabel) ...[
+                          const SizedBox(height: AppSpacing.xs),
+                          Text(freshnessLabel),
+                        ],
                       ],
                     ),
                   ),
@@ -804,6 +887,11 @@ class _DeliveryTrackingCard extends StatelessWidget {
                   icon: Icons.lock_outline,
                   message: l10n.deliveryTrackingOfflineCached,
                 ),
+              ],
+              if (!snapshot.isTerminal &&
+                  (!mapConfigured || !snapshot.hasFreshLiveLocation)) ...[
+                const SizedBox(height: AppSpacing.sm),
+                _refreshButton(l10n),
               ],
             ],
           ),

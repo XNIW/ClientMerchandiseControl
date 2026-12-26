@@ -15,6 +15,127 @@ import '../customer_order_test_support.dart';
 import '../../../support/collecting_observability.dart';
 
 void main() {
+  test(
+    'tracking in coda rilegge una sola volta e non riapre un altro ordine',
+    () async {
+      const delivery = CustomerOrderFulfillmentMode.delivery;
+      final response = Completer<CustomerOrderDetail>();
+      final repository = FakeCustomerOrderRepository()
+        ..detailOutcomes.addAll([
+          orderTestDetail(fulfillmentMode: delivery),
+          response.future,
+          orderTestDetail(id: orderTestOlderOrder),
+        ]);
+      final container = _container(repository: repository);
+      addTearDown(container.dispose);
+      await _readyAndOpen(container);
+      final controller = container.read(
+        customerOrderControllerProvider.notifier,
+      );
+      Future<void> sync(int version) => controller.openOrder(
+        orderTestOrder,
+        forceRefresh: true,
+        trackingStatusVersion: version,
+      );
+      final first = sync(2);
+      await _waitFor(container, (state) => state.isDetailLoading);
+      final duplicate = sync(2);
+      final other = controller.openOrder(orderTestOlderOrder);
+      final late = sync(3);
+      response.complete(
+        orderTestDetail(
+          status: CustomerOrderStatus.ready,
+          version: 2,
+          fulfillmentMode: delivery,
+        ),
+      );
+      await Future.wait([first, duplicate, other, late]);
+      expect(repository.detailRequests.map((request) => request.orderId), [
+        orderTestOrder,
+        orderTestOrder,
+        orderTestOlderOrder,
+      ]);
+      final state = container.read(customerOrderControllerProvider);
+      expect(state.selectedOrderId, orderTestOlderOrder);
+      expect(state.orders.single.status, CustomerOrderStatus.ready);
+    },
+  );
+
+  test(
+    'un dettaglio anteriore alla versione del tracking segnala il conflitto senza inventare la timeline',
+    () async {
+      const delivery = CustomerOrderFulfillmentMode.delivery;
+      final repository = FakeCustomerOrderRepository()
+        ..detailOutcomes.addAll([
+          orderTestDetail(fulfillmentMode: delivery),
+          orderTestDetail(fulfillmentMode: delivery),
+        ]);
+      final container = _container(repository: repository);
+      addTearDown(container.dispose);
+      await _readyAndOpen(container);
+      await container
+          .read(customerOrderControllerProvider.notifier)
+          .openOrder(
+            orderTestOrder,
+            forceRefresh: true,
+            trackingStatusVersion: 2,
+          );
+      final state = container.read(customerOrderControllerProvider);
+      expect(state.failure, CustomerOrderFailureKind.versionConflict);
+      expect(
+        state.selectedOrder?.timeline.single.status,
+        CustomerOrderStatus.confirmed,
+      );
+      expect(state.orders.single.version, 1);
+    },
+  );
+
+  test(
+    'il dettaglio aggiorna la lista e nessuna risposta più vecchia la fa retrocedere',
+    () async {
+      final cursor = CustomerOrderCursor(
+        beforePlacedAt: orderTestNow,
+        beforeOrderId: orderTestOrder,
+      );
+      final repository = FakeCustomerOrderRepository()
+        ..detailOutcomes.addAll([
+          orderTestDetail(status: CustomerOrderStatus.completed, version: 2),
+          orderTestDetail(),
+        ])
+        ..listOutcomes.addAll([
+          orderTestPage(nextCursor: cursor),
+          orderTestPage(),
+          orderTestPage(),
+        ]);
+      final store = MemoryCustomerOrderCacheStore();
+      final container = _container(repository: repository, store: store);
+      addTearDown(container.dispose);
+      final controller = container.read(
+        customerOrderControllerProvider.notifier,
+      );
+      await _readyAndOpen(container);
+      void verifyCurrent() {
+        final current = container.read(customerOrderControllerProvider);
+        expect(current.orders.single.status, CustomerOrderStatus.completed);
+        expect(
+          current.selectedOrder?.timeline.last.status,
+          CustomerOrderStatus.completed,
+        );
+        expect(current.isDetailLoading, isFalse);
+        expect(store.snapshot?.orders.single.version, 2);
+        expect(store.snapshot?.details[orderTestOrder]?.version, 2);
+      }
+
+      verifyCurrent();
+      await controller.loadMore();
+      verifyCurrent();
+      await controller.openOrder(orderTestOrder, forceRefresh: true);
+      verifyCurrent();
+      await controller.refresh();
+      verifyCurrent();
+    },
+  );
+
   test('telemetry stato ordine usa gruppo e non order id o codice', () async {
     final observability = CollectingObservabilityPort();
     final container = _container(

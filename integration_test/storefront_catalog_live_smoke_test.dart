@@ -11,6 +11,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
+import 'support/product_image_assertions.dart';
+
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
@@ -59,7 +61,22 @@ void main() {
         ),
       );
       expect(find.byKey(const ValueKey('catalog-grid')), findsOneWidget);
-      expect(find.byType(Image), findsWidgets);
+      final grid = find.byKey(const ValueKey('catalog-grid'));
+      final photo = find.descendant(
+        of: grid,
+        matching: find.byKey(
+          ValueKey('catalog-product-${imageBacked.first.id}'),
+        ),
+      );
+      await expectDecodedProductImage(
+        tester,
+        photo,
+        find.ancestor(of: grid, matching: find.byType(Scrollable)).first,
+      );
+      await tester.ensureVisible(
+        find.byKey(ValueKey('catalog-category-${state.categories.first.slug}')),
+      );
+      await tester.pumpAndSettle();
 
       final selectedCategory = state.categories.first;
       final selectedSlug = selectedCategory.slug;
@@ -105,8 +122,7 @@ Future<void> _waitForCatalogData(
     final readiness = container.read(backendReadinessControllerProvider);
     final catalog = container.read(catalogControllerProvider);
     if (readiness == BackendReadinessState.ready &&
-        catalog.status == CatalogLoadStatus.data &&
-        find.byType(Image).evaluate().isNotEmpty) {
+        catalog.status == CatalogLoadStatus.data) {
       await tester.pumpAndSettle(const Duration(milliseconds: 50));
       return;
     }

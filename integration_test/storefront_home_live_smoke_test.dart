@@ -1,3 +1,4 @@
+import 'package:client_merchandise_control/features/home/presentation/storefront_product_card.dart';
 import 'package:client_merchandise_control/app/design_system/widgets/storefront_status_banner.dart';
 import 'package:client_merchandise_control/bootstrap.dart';
 import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
@@ -11,6 +12,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+
+import 'support/product_image_assertions.dart';
 
 void main() => registerHomeSmoke(requirePromotion: true);
 
@@ -40,12 +43,13 @@ void registerHomeSmoke({required bool requirePromotion}) {
       expect(data.settings.currency, 'CLP');
       expect(data.categories, isNotEmpty);
       expect(data.featured, isNotEmpty);
-      if (requirePromotion)
+      if (requirePromotion) {
         expect(
           data.offers,
           isNotEmpty,
           reason: 'La fixture TEST richiede una promozione attiva.',
         );
+      }
       final products = [...data.featured, ...data.offers];
       expect(
         products,
@@ -78,19 +82,40 @@ void registerHomeSmoke({required bool requirePromotion}) {
         ),
       );
       expect(find.byType(StorefrontStatusBanner), findsNothing);
-      expect(find.byType(Image), findsWidgets);
-      final renderedProduct = requirePromotion
-          ? data.offers.first
-          : data.featured.first;
-      await tester.ensureVisible(
-        find.byKey(ValueKey('home-product-${renderedProduct.id}')),
+      Finder section(List<StorefrontProductSummary> list) =>
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is StorefrontProductCollection &&
+                identical(widget.products, list),
+          );
+      final visible = requirePromotion ? data.offers : data.featured;
+      final renderedProduct = visible.first;
+      final card = find.descendant(
+        of: section(visible),
+        matching: find.byKey(ValueKey('home-product-${renderedProduct.id}')),
       );
+      await tester.ensureVisible(card);
       await tester.pumpAndSettle();
+      expect(card, findsOneWidget);
       expect(
-        find.byKey(ValueKey('home-product-${renderedProduct.id}')),
-        findsOneWidget,
+        find.descendant(of: card, matching: find.text(renderedProduct.name)),
+        findsWidgets,
       );
-      expect(find.text(renderedProduct.name), findsWidgets);
+      final withImage = visible.any((item) => item.images != null)
+          ? visible
+          : data.featured.any((item) => item.images != null)
+          ? data.featured
+          : data.offers;
+      final photo = withImage.firstWhere((item) => item.images != null);
+      final rail = section(withImage);
+      await expectDecodedProductImage(
+        tester,
+        find.descendant(
+          of: rail,
+          matching: find.byKey(ValueKey('home-product-${photo.id}')),
+        ),
+        find.descendant(of: rail, matching: find.byType(Scrollable)).first,
+      );
       expect(tester.takeException(), isNull);
 
       binding.reportData = <String, Object?>{
@@ -117,8 +142,7 @@ Future<void> _waitForHomeData(
     final readiness = container.read(backendReadinessControllerProvider);
     final home = container.read(homeControllerProvider);
     if (readiness == BackendReadinessState.ready &&
-        home.status == HomeLoadStatus.data &&
-        find.byType(Image).evaluate().isNotEmpty) {
+        home.status == HomeLoadStatus.data) {
       await tester.pumpAndSettle(const Duration(milliseconds: 50));
       return;
     }

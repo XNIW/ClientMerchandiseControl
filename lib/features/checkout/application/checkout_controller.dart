@@ -270,6 +270,11 @@ final class CheckoutController extends Notifier<CheckoutState> {
         shown.shopSlug != _shopSlug) {
       return Future.value();
     }
+    if (state.status == CheckoutViewStatus.failure &&
+        state.failureKind == CheckoutFailureKind.conflict &&
+        _sameOrderAttempt(state.pendingOperation, expected)) {
+      return Future.value();
+    }
     return _serialize(() async {
       final generation = ++_generation;
       await _loadReceipt(generation, cart: state.cart);

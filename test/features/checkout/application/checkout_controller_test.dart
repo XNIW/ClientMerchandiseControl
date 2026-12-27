@@ -112,6 +112,18 @@ void main() {
         if (phase == 'conflitto') {
           expect(after.failureKind, CheckoutFailureKind.conflict);
           await container.read(checkoutControllerProvider.notifier).retry();
+          repository.orderOutcomes.add(
+            checkoutTestOrderResponse(
+              status: CheckoutOrderRemoteStatus.idempotencyConflict,
+            ),
+          );
+          await container
+              .read(checkoutControllerProvider.notifier)
+              .verifyFromCart(store.draft!);
+          expect(
+            container.read(checkoutControllerProvider).failureKind,
+            CheckoutFailureKind.conflict,
+          );
         } else {
           expect(after.order?.id, checkoutTestOrder);
           expect(after.pendingOperation, isNull);

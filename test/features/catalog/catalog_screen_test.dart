@@ -491,6 +491,11 @@ void main() {
     );
     expect(image.uri.toString(), contains('/storefront-product-images/'));
     expect(image.uri.toString(), isNot(contains('inventory')));
+    expect(
+      image.uri!.pathSegments.last,
+      'detail.webp',
+      reason: 'Storefront v1 firma i byte detail, non quelli ridotti.',
+    );
     expect(image.cacheWidth, 480);
     expect(image.sha256Digest, hasLength(64));
 

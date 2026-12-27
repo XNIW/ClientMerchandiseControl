@@ -124,7 +124,8 @@ class StorefrontProductCard extends StatelessWidget {
                         child: StorefrontProductImage(
                           productId: product.id,
                           name: product.name,
-                          uri: product.images?.card,
+                          // In v1 il digest pubblicato appartiene ai byte detail.
+                          uri: product.images?.detail,
                           sha256Digest: product.images?.sha256,
                           cacheWidth: compact ? 480 : 720,
                         ),

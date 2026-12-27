@@ -109,7 +109,8 @@ class _FavoriteTile extends ConsumerWidget {
                             child: StorefrontProductImage(
                               productId: product.id,
                               name: product.name,
-                              uri: product.images?.thumb,
+                              // In v1 il digest pubblicato appartiene ai byte detail.
+                              uri: product.images?.detail,
                               sha256Digest: product.images?.sha256,
                               cacheWidth: 192,
                               keyPrefix: 'favorite-image',

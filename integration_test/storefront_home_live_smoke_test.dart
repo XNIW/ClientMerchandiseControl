@@ -12,83 +12,101 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
-void main() {
+void main() => registerHomeSmoke(requirePromotion: true);
+
+void registerHomeSmoke({required bool requirePromotion}) {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('Home guest carica il contratto Storefront v1 reale', (
-    tester,
-  ) async {
-    final config = AppConfig.fromEnvironment();
-    expect(config.environment, AppEnvironment.staging);
-    expect(config.isStorefrontConfigured, isTrue);
+  testWidgets(
+    requirePromotion
+        ? 'Home guest carica il contratto Storefront v1 reale con offerta'
+        : 'Home guest mostra immagini verificate e prodotti in evidenza',
+    (tester) async {
+      final config = AppConfig.fromEnvironment();
+      expect(config.environment, AppEnvironment.staging);
+      expect(config.isStorefrontConfigured, isTrue);
 
-    await bootstrap();
-    await tester.pump();
+      await bootstrap();
+      await tester.pump();
 
-    expect(find.byType(HomeScreen), findsOneWidget);
-    final context = tester.element(find.byType(HomeScreen));
-    final container = ProviderScope.containerOf(context);
-    await _waitForHomeData(tester, container);
+      expect(find.byType(HomeScreen), findsOneWidget);
+      final context = tester.element(find.byType(HomeScreen));
+      final container = ProviderScope.containerOf(context);
+      await _waitForHomeData(tester, container);
 
-    final state = container.read(homeControllerProvider);
-    expect(state.status, HomeLoadStatus.data);
-    final data = state.data!;
-    expect(data.settings.currency, 'CLP');
-    expect(data.categories, isNotEmpty);
-    expect(data.featured, isNotEmpty);
-    expect(data.offers, isNotEmpty);
-    final products = [...data.featured, ...data.offers];
-    expect(
-      products,
-      everyElement(
-        isA<StorefrontProductSummary>().having(
-          (item) => item.catalogVersion,
-          'catalogVersion',
-          data.catalogVersion,
+      final state = container.read(homeControllerProvider);
+      expect(state.status, HomeLoadStatus.data);
+      final data = state.data!;
+      expect(data.settings.currency, 'CLP');
+      expect(data.categories, isNotEmpty);
+      expect(data.featured, isNotEmpty);
+      if (requirePromotion)
+        expect(
+          data.offers,
+          isNotEmpty,
+          reason: 'La fixture TEST richiede una promozione attiva.',
+        );
+      final products = [...data.featured, ...data.offers];
+      expect(
+        products,
+        everyElement(
+          isA<StorefrontProductSummary>().having(
+            (item) => item.catalogVersion,
+            'catalogVersion',
+            data.catalogVersion,
+          ),
         ),
-      ),
-    );
-    final imageBacked = products.where((item) => item.images != null).toList();
-    expect(imageBacked, isNotEmpty);
-    expect(
-      imageBacked,
-      everyElement(
-        isA<StorefrontProductSummary>()
-            .having(
-              (item) => item.images!.card.scheme,
-              'public card image scheme',
-              'https',
-            )
-            .having(
-              (item) => item.images!.detail.scheme,
-              'public detail image scheme',
-              'https',
-            ),
-      ),
-    );
-    expect(find.byType(StorefrontStatusBanner), findsNothing);
-    expect(find.byType(Image), findsWidgets);
-    final renderedProduct = data.offers.first;
-    expect(
-      find.byKey(ValueKey('home-product-${renderedProduct.id}')),
-      findsOneWidget,
-    );
-    expect(find.text(renderedProduct.name), findsWidgets);
-    expect(tester.takeException(), isNull);
+      );
+      final imageBacked = products
+          .where((item) => item.images != null)
+          .toList();
+      expect(imageBacked, isNotEmpty);
+      expect(
+        imageBacked,
+        everyElement(
+          isA<StorefrontProductSummary>()
+              .having(
+                (item) => item.images!.card.scheme,
+                'public card image scheme',
+                'https',
+              )
+              .having(
+                (item) => item.images!.detail.scheme,
+                'public detail image scheme',
+                'https',
+              ),
+        ),
+      );
+      expect(find.byType(StorefrontStatusBanner), findsNothing);
+      expect(find.byType(Image), findsWidgets);
+      final renderedProduct = requirePromotion
+          ? data.offers.first
+          : data.featured.first;
+      await tester.ensureVisible(
+        find.byKey(ValueKey('home-product-${renderedProduct.id}')),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(ValueKey('home-product-${renderedProduct.id}')),
+        findsOneWidget,
+      );
+      expect(find.text(renderedProduct.name), findsWidgets);
+      expect(tester.takeException(), isNull);
 
-    binding.reportData = <String, Object?>{
-      'apiVersion': 'storefront.v1',
-      'catalogVersion': data.catalogVersion,
-      'categories': data.categories.length,
-      'featured': data.featured.length,
-      'offers': data.offers.length,
-      'publicImages': imageBacked.length,
-      'productsWithoutImages': products.length - imageBacked.length,
-      'customerSession': 'absent',
-      'internalDataAccess': 'denied-by-contract',
-      'result': 'PASS',
-    };
-  });
+      binding.reportData = <String, Object?>{
+        'apiVersion': 'storefront.v1',
+        'catalogVersion': data.catalogVersion,
+        'categories': data.categories.length,
+        'featured': data.featured.length,
+        'offers': data.offers.length,
+        'publicImages': imageBacked.length,
+        'productsWithoutImages': products.length - imageBacked.length,
+        'customerSession': 'absent',
+        'internalDataAccess': 'denied-by-contract',
+        'result': 'PASS',
+      };
+    },
+  );
 }
 
 Future<void> _waitForHomeData(
@@ -99,7 +117,8 @@ Future<void> _waitForHomeData(
     final readiness = container.read(backendReadinessControllerProvider);
     final home = container.read(homeControllerProvider);
     if (readiness == BackendReadinessState.ready &&
-        home.status == HomeLoadStatus.data) {
+        home.status == HomeLoadStatus.data &&
+        find.byType(Image).evaluate().isNotEmpty) {
       await tester.pumpAndSettle(const Duration(milliseconds: 50));
       return;
     }
@@ -107,7 +126,8 @@ Future<void> _waitForHomeData(
         readiness != BackendReadinessState.ready) {
       fail('Readiness staging terminata in ${readiness.name}.');
     }
-    if (home.status != HomeLoadStatus.loading) {
+    if (home.status != HomeLoadStatus.loading &&
+        home.status != HomeLoadStatus.data) {
       final failure = home.failure;
       final failureSummary = failure == null
           ? 'none'
@@ -128,7 +148,7 @@ Future<void> _waitForHomeData(
       ? 'none'
       : '${failure.kind.name}/${failure.code}';
   fail(
-    'Home staging non ha raggiunto data entro 40 secondi; '
+    'Home staging senza dati o immagini verificate entro 40 secondi; '
     'readiness=${readiness.name}; home=${home.status.name}; '
     'failure=$failureSummary.',
   );

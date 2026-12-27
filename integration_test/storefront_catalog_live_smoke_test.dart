@@ -105,7 +105,8 @@ Future<void> _waitForCatalogData(
     final readiness = container.read(backendReadinessControllerProvider);
     final catalog = container.read(catalogControllerProvider);
     if (readiness == BackendReadinessState.ready &&
-        catalog.status == CatalogLoadStatus.data) {
+        catalog.status == CatalogLoadStatus.data &&
+        find.byType(Image).evaluate().isNotEmpty) {
       await tester.pumpAndSettle(const Duration(milliseconds: 50));
       return;
     }
@@ -113,7 +114,8 @@ Future<void> _waitForCatalogData(
         readiness != BackendReadinessState.ready) {
       fail('Readiness staging terminata in ${readiness.name}.');
     }
-    if (catalog.status != CatalogLoadStatus.loading) {
+    if (catalog.status != CatalogLoadStatus.loading &&
+        catalog.status != CatalogLoadStatus.data) {
       fail(
         'Catalogo staging terminato in ${catalog.status.name}; '
         'failure=${catalog.failure?.kind.name}/${catalog.failure?.code}.',
@@ -123,7 +125,7 @@ Future<void> _waitForCatalogData(
     if (exception != null) fail('Eccezione catalogo staging: $exception');
     await tester.pump(const Duration(milliseconds: 250));
   }
-  fail('Catalogo staging non ha raggiunto data entro 40 secondi.');
+  fail('Catalogo staging senza dati o immagini verificate entro 40 secondi.');
 }
 
 Future<void> _waitForSelectedCategory(

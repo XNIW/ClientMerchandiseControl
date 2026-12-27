@@ -32,6 +32,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
   Future<void>? _operation;
   var _preparingCheckout = false;
   var _generation = 0;
+  int? _settlingOrderGeneration;
   var _disposed = false;
 
   @override
@@ -111,6 +112,12 @@ final class CheckoutController extends Notifier<CheckoutState> {
       return remembered!;
     }
 
+    // L'ACK appartiene all'account e al negozio. Durante la persistenza
+    // e la rilettura per ID, il carrello può essere già stato svuotato.
+    if (sameOwnerShop &&
+        remembered != null &&
+        _settlingOrderGeneration == _generation)
+      return remembered;
     final rememberedPending = remembered?.pendingOperation;
     if (sameOwnerShop &&
         rememberedPending?.kind == CheckoutPendingOperationKind.order) {
@@ -122,7 +129,9 @@ final class CheckoutController extends Notifier<CheckoutState> {
             ? cart
             : remembered.cart,
         isBusy: active != null,
-        failureKind: active == null
+        failureKind:
+            active == null &&
+                remembered.failureKind != CheckoutFailureKind.conflict
             ? CheckoutFailureKind.timeout
             : remembered.failureKind,
       );
@@ -270,16 +279,24 @@ final class CheckoutController extends Notifier<CheckoutState> {
       if (context == null ||
           !_isCurrentContext(context) ||
           pending == null ||
-          pending.kind != expected.kind ||
-          pending.idempotencyKey != expected.idempotencyKey ||
-          pending.quoteId != expected.quoteId ||
-          pending.expectedQuoteVersion != expected.expectedQuoteVersion ||
-          pending.cartVersion != expected.cartVersion ||
-          pending.paymentMethod != expected.paymentMethod)
+          !_sameOrderAttempt(pending, expected)) {
         return;
+      }
       await _executeOrder(pending, context);
     });
   }
+
+  bool _sameOrderAttempt(
+    CheckoutPendingOperation? current,
+    CheckoutPendingOperation expected,
+  ) =>
+      current != null &&
+      current.kind == expected.kind &&
+      current.idempotencyKey == expected.idempotencyKey &&
+      current.quoteId == expected.quoteId &&
+      current.expectedQuoteVersion == expected.expectedQuoteVersion &&
+      current.cartVersion == expected.cartVersion &&
+      current.paymentMethod == expected.paymentMethod;
 
   Future<void> retry() {
     final context = _captureContext();
@@ -294,6 +311,36 @@ final class CheckoutController extends Notifier<CheckoutState> {
           case CheckoutPendingOperationKind.confirm:
             await _executeConfirm(pending, context);
           case CheckoutPendingOperationKind.order:
+            if (state.status == CheckoutViewStatus.failure &&
+                state.failureKind == CheckoutFailureKind.conflict) {
+              return;
+            }
+            // Il journal può aver già ricevuto l'ID durante una transizione.
+            CheckoutLocalDraft? draft;
+            try {
+              draft = await ref
+                  .read(checkoutDraftStoreProvider)
+                  .read(
+                    ownerSubjectId: context.ownerSubjectId,
+                    shopSlug: context.shopSlug,
+                  );
+            } on Object {
+              if (_isCurrentContext(context)) {
+                _publish(
+                  state.copyWith(
+                    failureKind: CheckoutFailureKind.unexpected,
+                    isBusy: false,
+                  ),
+                );
+              }
+              return;
+            }
+            if (!_isCurrentContext(context)) return;
+            if (draft?.orderId != null ||
+                !_sameOrderAttempt(draft?.pendingOperation, pending)) {
+              await _loadReceipt(context.generation, cart: state.cart);
+              return;
+            }
             await _executeOrder(pending, context);
         }
         return;
@@ -1279,18 +1326,27 @@ final class CheckoutController extends Notifier<CheckoutState> {
           notice: CheckoutNoticeKind.orderConfirmed,
           isBusy: false,
         );
-        if (response.idempotent || order.idempotent) {
-          // Il replay restituisce il payload del primo commit, che può
-          // precedere un annullamento. Fissare prima l'ID e poi rileggerlo.
-          if (!await _persist(
-            receipt,
-            context: context,
-            hideOrderOnFailure: true,
-          ))
-            return;
-          await _loadReceipt(context.generation, cart: state.cart);
-        } else {
-          await _persistAndPublish(receipt, context);
+        _settlingOrderGeneration = context.generation;
+        try {
+          if (response.idempotent || order.idempotent) {
+            // Il replay restituisce il payload del primo commit, che può
+            // precedere un annullamento. Fissare prima l'ID e poi rileggerlo.
+            if (!await _persist(
+              receipt,
+              context: context,
+              hideOrderOnFailure: true,
+            )) {
+              return;
+            }
+            _publish(CheckoutState.loading(cart: state.cart));
+            await _loadReceipt(context.generation, cart: state.cart);
+          } else {
+            await _persistAndPublish(receipt, context);
+          }
+        } finally {
+          if (_settlingOrderGeneration == context.generation) {
+            _settlingOrderGeneration = null;
+          }
         }
         if (!_isCurrentContext(context)) return;
         // La Home può aver già caricato la cronologia prima di questo ordine.

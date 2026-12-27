@@ -59,7 +59,7 @@ class CheckoutScreen extends ConsumerWidget {
         CheckoutViewStatus.loading => const Center(
           child: CircularProgressIndicator(key: ValueKey('checkout-loading')),
         ),
-        CheckoutViewStatus.failure => _CheckoutFailureView(state: state),
+        CheckoutViewStatus.failure => CheckoutFailureView(state: state),
         CheckoutViewStatus.ready => _CheckoutFlow(state: state),
       },
       bottomNavigationBar: state.status == CheckoutViewStatus.ready
@@ -147,8 +147,8 @@ class _CheckoutAuthGate extends ConsumerWidget {
   }
 }
 
-class _CheckoutFailureView extends ConsumerWidget {
-  const _CheckoutFailureView({required this.state});
+class CheckoutFailureView extends ConsumerWidget {
+  const CheckoutFailureView({required this.state});
 
   final CheckoutState state;
 

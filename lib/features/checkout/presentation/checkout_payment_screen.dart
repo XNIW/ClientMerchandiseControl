@@ -45,7 +45,9 @@ class CheckoutPaymentScreen extends ConsumerWidget {
           icon: const Icon(Icons.arrow_back),
         ),
       ),
-      body: quote == null || !quote.isConfirmed
+      body: state.status == CheckoutViewStatus.failure
+          ? CheckoutFailureView(state: state)
+          : quote == null || !quote.isConfirmed
           ? StorefrontPage(
               maxWidth: AppSizes.accountContentMaxWidth,
               child: StorefrontEmptyState(

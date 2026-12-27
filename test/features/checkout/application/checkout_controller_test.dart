@@ -25,6 +25,102 @@ import '../checkout_test_support.dart';
 import '../../../support/collecting_observability.dart';
 
 void main() {
+  for (final phase in ['lettura', 'salvataggio', 'conflitto']) {
+    test(
+      'R13 refresh carrello durante $phase non ripete la creazione',
+      () async {
+        final store = MemoryCheckoutDraftStore()
+          ..draft = CheckoutLocalDraft(
+            ownerSubjectId: checkoutTestOwner,
+            shopSlug: 'storefront-test',
+            step: CheckoutStep.confirmation,
+            selection: const CheckoutSelection(
+              mode: CheckoutFulfillmentMode.pickup,
+              pickupPointId: checkoutTestPoint,
+              slotId: checkoutTestPickupSlot,
+              paymentMethod: CheckoutPaymentMethod.payAtPickup,
+            ),
+            quoteId: checkoutTestQuote,
+            pendingOperation: const CheckoutPendingOperation(
+              kind: CheckoutPendingOperationKind.order,
+              idempotencyKey: checkoutTestKey,
+              cartVersion: 7,
+              quoteId: checkoutTestQuote,
+              expectedQuoteVersion: 2,
+              paymentMethod: CheckoutPaymentMethod.payAtPickup,
+            ),
+            updatedAt: checkoutTestNow,
+          );
+        final read = Completer<CheckoutOrderRemoteResponse>();
+        final save = Completer<void>();
+        final ok = checkoutTestOrderResponse(
+          order: checkoutTestOrderSnapshot(idempotent: true),
+          idempotent: true,
+        );
+        final repository = FakeCheckoutRepository()
+          ..orderOutcomes.add(
+            phase == 'conflitto'
+                ? checkoutTestOrderResponse(
+                    status: CheckoutOrderRemoteStatus.idempotencyConflict,
+                  )
+                : ok,
+          );
+        if (phase == 'lettura') repository.readOrderOutcome = read.future;
+        final cart = StateProvider<CartState>(
+          (ref) => CartState(
+            status: CartViewStatus.ready,
+            isAuthenticated: true,
+            snapshot: checkoutTestCart(),
+          ),
+        );
+        final container = _container(
+          repository: repository,
+          store: store,
+          cartStateProvider: cart,
+        );
+        addTearDown(container.dispose);
+        await _waitFor(
+          container,
+          (st) => st.pendingOperation != null && !st.isBusy,
+        );
+        if (phase == 'salvataggio') store.saveBarrier = save;
+        final retry = container
+            .read(checkoutControllerProvider.notifier)
+            .retry();
+        switch (phase) {
+          case 'lettura':
+            await _waitFor(
+              container,
+              (_) => repository.readOrderIds.isNotEmpty,
+            );
+            expect(store.draft!.orderId, checkoutTestOrder);
+          case 'salvataggio':
+            await _waitFor(container, (_) => store.saveCalls != 0);
+          default:
+            await retry;
+        }
+        container.read(cart.notifier).state = CartState(
+          status: CartViewStatus.ready,
+          isAuthenticated: true,
+          snapshot: _accountCartAtVersion(9),
+        );
+        container.read(checkoutControllerProvider);
+        read.complete(ok);
+        save.complete();
+        await retry;
+        final after = container.read(checkoutControllerProvider);
+        if (phase == 'conflitto') {
+          expect(after.failureKind, CheckoutFailureKind.conflict);
+          await container.read(checkoutControllerProvider.notifier).retry();
+        } else {
+          expect(after.order?.id, checkoutTestOrder);
+          expect(after.pendingOperation, isNull);
+        }
+        expect(repository.orderRequests, hasLength(1));
+      },
+    );
+  }
+
   test('telemetry checkout espone solo step e outcome enumerati', () async {
     final observability = CollectingObservabilityPort();
     final container = _container(

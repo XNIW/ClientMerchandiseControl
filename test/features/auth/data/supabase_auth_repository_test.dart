@@ -3,10 +3,18 @@ import 'dart:convert';
 
 import 'package:client_merchandise_control/core/backend/secure_supabase_auth_storage.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
+import 'package:client_merchandise_control/features/auth/application/auth_controller.dart';
+import 'package:client_merchandise_control/features/auth/application/auth_providers.dart';
+import 'package:client_merchandise_control/features/auth/data/auth_callback_source.dart';
 import 'package:client_merchandise_control/features/auth/data/supabase_auth_repository.dart';
 import 'package:client_merchandise_control/features/auth/domain/auth_repository.dart';
+import 'package:client_merchandise_control/features/auth/domain/auth_state.dart'
+    show AuthAuthenticated;
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../../../integration_test/support/staging_session.dart';
 
 void main() {
   late _FakeSupabaseAuthPort port;
@@ -30,6 +38,66 @@ void main() {
   });
 
   tearDown(() => port.dispose());
+
+  for (final offline in [false, true]) {
+    test(
+      'pilota TEST, errore dopo login revoca solo la sessione verificata, offline=$offline',
+      () async {
+        const session = '{"session":"synthetic"}';
+        port.serializedSession = session;
+        port.currentIdentity = const SupabaseIdentitySnapshot(
+          subjectId: 'owner-a',
+          email: null,
+          metadata: {},
+        );
+        await storage.persistSession(session);
+        final container = ProviderContainer(
+          overrides: [
+            appConfigProvider.overrideWithValue(AppConfig.authFlowTest()),
+            authRepositoryFactoryProvider.overrideWithValue(
+              (_) async => repository,
+            ),
+            authCallbackSourceProvider.overrideWithValue(_NoCallbacks()),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(authControllerProvider);
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          container.read(authControllerProvider),
+          isA<AuthAuthenticated>(),
+        );
+        final error = StateError('fascia scaduta');
+        Future<void> failed(String? owner, String sdk) => expectLater(
+          withStagingSessionCleanup(
+            container,
+            verifiedOwner: () => owner,
+            sdkOwner: () => sdk,
+            exercise: () async => throw error,
+          ),
+          throwsA(same(error)),
+        );
+        await failed(null, 'owner-a');
+        await failed('owner-a', 'owner-b');
+        await failed('owner-b', 'owner-b');
+        expect(port.signOutCalls, 0);
+        expect(await storage.hasAccessToken(), isTrue);
+        if (offline) port.signOutError = StateError('offline');
+        await failed('owner-a', 'owner-a');
+        expect(port.signOutCalls, 2);
+        expect(await storage.hasAccessToken(), isFalse);
+        expect(
+          await storage.pendingRemoteRevocations(),
+          hasLength(offline ? 1 : 0),
+        );
+        port.signOutError = null;
+        port.serializedSession = null;
+        await repository.retryPendingRemoteRevocations();
+        expect(port.revokedSessions, [if (offline) session]);
+        expect(await storage.pendingRemoteRevocations(), isEmpty);
+      },
+    );
+  }
 
   test(
     'lancia soltanto Google con redirect canonico tramite il port',
@@ -480,6 +548,14 @@ User _sdkUser() {
     aud: 'authenticated',
     createdAt: '2026-01-01T00:00:00Z',
   );
+}
+
+final class _NoCallbacks implements AuthCallbackSource {
+  @override
+  Stream<Uri> get callbacks => const Stream.empty();
+
+  @override
+  Future<void> dispose() async {}
 }
 
 final class _FakeSupabaseAuthPort implements SupabaseAuthPort {

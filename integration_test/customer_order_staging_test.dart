@@ -27,6 +27,7 @@ import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState;
 import 'support/order_journey.dart';
 import 'support/staging_cart_port.dart';
 import 'support/staging_order_manifest.dart';
+import 'support/staging_session.dart';
 import 'support/store_readiness.dart';
 
 /// Solo sul Client di prova dedicato. Il browser e il consenso restano umani.
@@ -73,6 +74,7 @@ final class _Staging extends OrderJourney {
   late final ProviderContainer container;
   final network = _OfflineStart();
   int? _contextVersion;
+  String? _verifiedOwner;
   String? _quoteId;
   Map<String, Object?>? _firstRequest;
   late final cartPort = StagingCartPort(
@@ -183,13 +185,7 @@ final class _Staging extends OrderJourney {
         }
       } finally {
         final storage = SecureSupabaseAuthStorage.standardInstance;
-        try {
-          if (await storage.hasAccessToken()) {
-            await storage.removePersistedSession();
-          }
-        } finally {
-          await storage.clearPendingOAuth();
-        }
+        await storage.clearPendingOAuth();
         // Il marker logoutRequested è intenzionale fino al login successivo.
         // Una revoca cifrata ancora in coda, invece, richiede recupero.
         checkOrder(
@@ -221,6 +217,15 @@ final class _Staging extends OrderJourney {
         ),
       ],
     );
+    await withStagingSessionCleanup(
+      container,
+      verifiedOwner: () => _verifiedOwner,
+      sdkOwner: () => client.auth.currentUser?.id,
+      exercise: _purchase,
+    );
+  }
+
+  Future<void> _purchase() async {
     final authOrigins = <(AuthSessionOrigin, String)>[];
     container.listen(authControllerProvider, (_, next) {
       if (next is AuthAuthenticated) {
@@ -234,6 +239,7 @@ final class _Staging extends OrderJourney {
       ),
     );
     Future<void> login(String owner) async {
+      _verifiedOwner = null;
       authOrigins.clear();
       await tap('nav-account');
       await tester.tap(await show('account-google-button'));
@@ -260,6 +266,7 @@ final class _Staging extends OrderJourney {
             (await client.auth.getUser()).user?.id == owner,
         'identità server',
       );
+      _verifiedOwner = owner;
     }
 
     Future<void> ready() async {
@@ -279,6 +286,7 @@ final class _Staging extends OrderJourney {
           data['owner'] as String,
         )),
       );
+      _verifiedOwner = data['owner'] as String;
     } else {
       await ready();
       await login(data['owner'] as String);

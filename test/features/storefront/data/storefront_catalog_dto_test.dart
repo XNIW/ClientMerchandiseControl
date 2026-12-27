@@ -1,4 +1,5 @@
 import 'package:client_merchandise_control/features/storefront/data/storefront_catalog_dto.dart';
+import 'package:client_merchandise_control/features/storefront/data/storefront_home_dto.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_failure.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_models.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +7,58 @@ import 'package:flutter_test/flutter_test.dart';
 import '../storefront_test_fixture.dart';
 
 void main() {
+  test(
+    'la stessa versione WebP di Admin attraversa Home, ricerca e dettaglio',
+    () {
+      const version = 'webp-123456789abc4def8123456789abcdef';
+      final home = validStorefrontHomePayload();
+      final page = validStorefrontCatalogPayload();
+      final search = validStorefrontSearchPayload();
+      final detail = validStorefrontProductDetailPayload();
+      for (final item in [
+        (home['offers'] as List).single,
+        (page['items'] as List).first,
+        (search['items'] as List).first,
+        detail['item'],
+      ]) {
+        ((item as Map)['images'] as Map)['version'] = version;
+      }
+      expect(
+        StorefrontHomeDto.decode(home).offers.single.images?.version,
+        version,
+      );
+      expect(
+        StorefrontCatalogDto.decodeCatalog(page).items.first.images?.version,
+        version,
+      );
+      expect(
+        StorefrontCatalogDto.decodeSearch(search).items.first.images?.version,
+        version,
+      );
+      expect(
+        StorefrontCatalogDto.decodeProductDetail(detail).images?.version,
+        version,
+      );
+    },
+  );
+
+  test('rifiuta versioni WebP non emesse dal contratto', () {
+    for (final version in [
+      'webp-123456789abc4def8123456789abcde',
+      'webp-123456789abc4def8123456789abcdef0',
+      'webp-123456789abc4def8123456789abcdeg',
+      'webp-12345678-9abc-4def-8123-456789abcdef',
+      'webp-123456789abc4def8123456789abcdef/extra',
+    ]) {
+      final detail = validStorefrontProductDetailPayload();
+      ((detail['item'] as Map)['images'] as Map)['version'] = version;
+      expect(
+        () => StorefrontCatalogDto.decodeProductDetail(detail),
+        throwsA(isA<StorefrontFailure>()),
+      );
+    }
+  });
+
   test('decodifica categorie e pagina catalogo versionate', () {
     final categories = StorefrontCatalogDto.decodeCategories(
       validStorefrontCategoriesPayload(),

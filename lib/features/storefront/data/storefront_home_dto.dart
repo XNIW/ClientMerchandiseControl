@@ -10,6 +10,8 @@ abstract final class StorefrontHomeDto {
   static final _shopSlug = RegExp(r'^[a-z0-9][a-z0-9-]{2,62}$');
   static final _categorySlug = RegExp(r'^[a-z0-9][a-z0-9-]{1,62}$');
   static final _sha256 = RegExp(r'^[a-f0-9]{64}$');
+  // admin_storefront_image_intent_v1 usa l'UUID sorgente senza trattini.
+  static final _webpVersion = RegExp(r'^webp-[0-9a-f]{32}$');
 
   static StorefrontHomeData decode(Object? raw) {
     final payload = _map(
@@ -222,7 +224,9 @@ abstract final class StorefrontHomeDto {
       'sha256',
     });
     final version = _string(value, 'version');
-    if (!_uuid.hasMatch(version)) _invalid('image_version');
+    if (!_uuid.hasMatch(version) && !_webpVersion.hasMatch(version)) {
+      _invalid('image_version');
+    }
     final sha256 = _string(value, 'sha256');
     if (!_sha256.hasMatch(sha256)) _invalid('image_sha256');
     return StorefrontImageSet(

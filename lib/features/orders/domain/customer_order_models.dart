@@ -32,6 +32,19 @@ final class CustomerReorderItem {
   final int? currentCompareAtPriceClp;
   final String? currentPromotionName;
   final int? priceDifferenceClp;
+
+  bool hasSameTerms(CustomerReorderItem other) =>
+      orderItemId == other.orderItemId &&
+      publicationId == other.publicationId &&
+      name == other.name &&
+      requestedQuantity == other.requestedQuantity &&
+      allowedQuantity == other.allowedQuantity &&
+      availability == other.availability &&
+      historicalPriceClp == other.historicalPriceClp &&
+      currentPriceClp == other.currentPriceClp &&
+      currentCompareAtPriceClp == other.currentCompareAtPriceClp &&
+      currentPromotionName == other.currentPromotionName &&
+      priceDifferenceClp == other.priceDifferenceClp;
 }
 
 final class CustomerReorderPreview {
@@ -46,6 +59,12 @@ final class CustomerReorderPreview {
   final String shopId;
   final List<CustomerReorderItem> items;
   final DateTime serverTime;
+
+  bool hasSameItems(CustomerReorderPreview other) =>
+      items.length == other.items.length &&
+      items.indexed.every(
+        (entry) => entry.$2.hasSameTerms(other.items[entry.$1]),
+      );
 }
 
 final class CustomerReorderAppliedLine {

@@ -172,17 +172,42 @@ final class _CustomerReorderSheetState
     extends ConsumerState<_CustomerReorderSheet> {
   CustomerReorderResult? _result;
   var _isApplying = false;
+  late CustomerReorderPreview _preview = widget.preview;
+  var _changed = false;
 
-  Future<void> _apply() async {
-    if (_isApplying || !widget.scopeValid.value) return;
+  Future<void> _apply(CustomerReorderPreview displayed) async {
+    // Un secondo gesto prima del prossimo frame appartiene ancora alla
+    // vecchia anteprima. Non può confermare prezzi che non ha visto.
+    if (_isApplying ||
+        _result != null ||
+        !identical(displayed, _preview) ||
+        !widget.scopeValid.value) {
+      return;
+    }
     setState(() => _isApplying = true);
     try {
-      final result = await ref
-          .read(customerOrderRepositoryProvider)
-          .applyReorder(
-            orderId: widget.preview.orderId,
-            idempotencyKey: widget.idempotencyKey,
-          );
+      final repository = ref.read(customerOrderRepositoryProvider);
+      final latest = await repository.previewReorder(_preview.orderId);
+      if (!mounted ||
+          !widget.scopeValid.value ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      if (latest.orderId != _preview.orderId ||
+          latest.shopId != _preview.shopId) {
+        throw StateError('reorder_scope');
+      }
+      if (!_preview.hasSameItems(latest)) {
+        setState(() {
+          _preview = latest;
+          _changed = true;
+        });
+        return;
+      }
+      final result = await repository.applyReorder(
+        orderId: latest.orderId,
+        idempotencyKey: widget.idempotencyKey,
+      );
       if (!mounted || !widget.scopeValid.value) return;
       widget.onDefinitiveResult();
       setState(() => _result = result);
@@ -204,6 +229,7 @@ final class _CustomerReorderSheetState
     final l10n = AppLocalizations.of(context);
     final formatter = ClpCurrencyFormatter();
     final result = _result;
+    final displayed = _preview;
     return Padding(
       padding: EdgeInsets.only(
         left: AppSpacing.lg,
@@ -215,43 +241,53 @@ final class _CustomerReorderSheetState
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            l10n.ordersReorderTitle,
-            style: Theme.of(context).textTheme.titleLarge,
-          ),
-          const SizedBox(height: AppSpacing.md),
           Flexible(
-            child: ListView(
-              shrinkWrap: true,
-              children: result == null
-                  ? widget.preview.items
-                        .map(
-                          (item) => ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(item.name),
-                            subtitle: Text(
-                              item.availability ==
-                                      CustomerReorderAvailability.unavailable
-                                  ? l10n.ordersReorderUnavailable
-                                  : '${l10n.ordersReorderCurrentPrice}: '
-                                        '${formatter.format(item.currentPriceClp)}\n'
-                                        '${l10n.ordersReorderHistoricalPrice}: '
-                                        '${formatter.format(item.historicalPriceClp)}',
-                            ),
-                            trailing: Text('×${item.allowedQuantity}'),
-                          ),
-                        )
-                        .toList(growable: false)
-                  : [
-                      _ReorderResultGroup(
-                        title: l10n.ordersReorderResultAdded,
-                        lines: result.added,
+            child: SingleChildScrollView(
+              key: ValueKey(result ?? displayed),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (result == null && _changed)
+                    Semantics(
+                      liveRegion: true,
+                      child: Text(l10n.ordersReorderChanged),
+                    )
+                  else
+                    Text(
+                      l10n.ordersReorderTitle,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  const SizedBox(height: AppSpacing.md),
+                  if (result == null)
+                    ...displayed.items.map(
+                      (item) => ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(item.name),
+                        subtitle: Text(
+                          item.availability ==
+                                  CustomerReorderAvailability.unavailable
+                              ? l10n.ordersReorderUnavailable
+                              : '${l10n.ordersReorderCurrentPrice}: '
+                                    '${formatter.format(item.currentPriceClp)}\n'
+                                    '${l10n.ordersReorderHistoricalPrice}: '
+                                    '${formatter.format(item.historicalPriceClp)}',
+                        ),
+                        trailing: Text('×${item.allowedQuantity}'),
                       ),
-                      _ReorderResultGroup(
-                        title: l10n.ordersReorderResultSkipped,
-                        lines: result.skipped,
-                      ),
-                    ],
+                    )
+                  else ...[
+                    _ReorderResultGroup(
+                      title: l10n.ordersReorderResultAdded,
+                      lines: result.added,
+                    ),
+                    _ReorderResultGroup(
+                      title: l10n.ordersReorderResultSkipped,
+                      lines: result.skipped,
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
           const SizedBox(height: AppSpacing.md),
@@ -260,13 +296,13 @@ final class _CustomerReorderSheetState
               key: const ValueKey('customer-order-reorder-apply'),
               onPressed:
                   _isApplying ||
-                      !widget.preview.items.any(
+                      !displayed.items.any(
                         (item) =>
                             item.availability ==
                             CustomerReorderAvailability.available,
                       )
                   ? null
-                  : _apply,
+                  : () => _apply(displayed),
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(AppSizes.minimumTouchTarget),
               ),

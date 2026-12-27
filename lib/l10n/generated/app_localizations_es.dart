@@ -2005,6 +2005,10 @@ class AppLocalizationsEs extends AppLocalizations {
   String get ordersReorderApply => 'Agregar disponibles al carro';
 
   @override
+  String get ordersReorderChanged =>
+      'Revisa los cambios de precio o disponibilidad antes de agregar los productos.';
+
+  @override
   String get ordersReorderApplying => 'Actualizando el carro…';
 
   @override

@@ -579,6 +579,7 @@
   "ordersReorderHistoricalPrice": "订单价格",
   "ordersReorderUnavailable": "不可购买",
   "ordersReorderApply": "将可购商品加入购物车",
+  "ordersReorderChanged": "添加商品前，请确认价格或库存变化。",
   "ordersReorderApplying": "正在更新购物车…",
   "ordersReorderResultAdded": "已加入商品",
   "ordersReorderResultSkipped": "未加入商品",

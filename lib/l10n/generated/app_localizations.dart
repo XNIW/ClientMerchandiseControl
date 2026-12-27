@@ -3517,6 +3517,12 @@ abstract class AppLocalizations {
   /// **'Agregar disponibles al carro'**
   String get ordersReorderApply;
 
+  /// No description provided for @ordersReorderChanged.
+  ///
+  /// In es, this message translates to:
+  /// **'Revisa los cambios de precio o disponibilidad antes de agregar los productos.'**
+  String get ordersReorderChanged;
+
   /// No description provided for @ordersReorderApplying.
   ///
   /// In es, this message translates to:

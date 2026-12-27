@@ -12,6 +12,85 @@ import 'customer_order_test_support.dart';
 const _privatePreview = 'Riga privata riordino owner A';
 
 void main() {
+  const apply = ValueKey('customer-order-reorder-apply');
+  for (final withdrawn in [false, true]) {
+    testWidgets('riordino cambiato prima del consenso, ritirato=$withdrawn', (
+      tester,
+    ) async {
+      final repository = _ReorderRepository();
+      await openCustomerSessionRoute(
+        tester,
+        locale: const Locale('es', 'CL'),
+        location: AppRoutes.orderLocation(orderTestOrder),
+        orderRepository: repository,
+      );
+      await _openPreview(tester);
+      if (!withdrawn) {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 568);
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.view.resetDevicePixelRatio);
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await _paint(tester);
+      }
+      repository.price = withdrawn ? null : 2490;
+      await tester.tap(find.byKey(apply));
+      if (withdrawn) {
+        await tester.idle();
+        await tester.tap(find.byKey(apply));
+      }
+      await _paint(tester);
+      expect(repository.applyCalls, 0);
+      expect(find.textContaining('Revisa los cambios'), findsOneWidget);
+      if (withdrawn) {
+        expect(
+          tester.widget<FilledButton>(find.byKey(apply)).onPressed,
+          isNull,
+        );
+      } else {
+        final newPrice = find.textContaining('2.490');
+        await tester.ensureVisible(newPrice);
+        await _paint(tester);
+        expect(newPrice.hitTestable(), findsOneWidget);
+        expect(find.byKey(apply).hitTestable(), findsOneWidget);
+        await tester.tap(find.byKey(apply));
+        await _paint(tester);
+        expect(repository.applyCalls, 1);
+        expect(
+          find.byKey(const ValueKey('customer-order-reorder-open-cart')),
+          findsOneWidget,
+        );
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets(
+    'revoca durante il controllo finale del riordino blocca la scrittura',
+    (tester) async {
+      final repository = _ReorderRepository();
+      final rig = await openCustomerSessionRoute(
+        tester,
+        location: AppRoutes.orderLocation(orderTestOrder),
+        orderRepository: repository,
+      );
+      await _openPreview(tester);
+      repository.check = Completer<void>();
+      await tester.tap(find.byKey(apply));
+      await tester.tap(find.byKey(apply));
+      await tester.pump();
+      expect(repository.previewCalls, 2);
+      rig.auth.expire();
+      await tester.pump();
+      repository.check!.complete();
+      await _paint(tester);
+      expect(repository.applyCalls, 0);
+      expect(find.text(_privatePreview), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('stesso owner conserva preview e conferma riordino', (
     tester,
   ) async {
@@ -147,6 +226,9 @@ final class _ReorderRepository implements CustomerOrderRepository {
   final pendingApply = Completer<CustomerReorderResult>();
   var deferApply = false;
   var applyCalls = 0;
+  var previewCalls = 0;
+  int? price = 1200;
+  Completer<void>? check;
 
   @override
   Future<CustomerOrderPage> listOrders({
@@ -175,27 +257,33 @@ final class _ReorderRepository implements CustomerOrderRepository {
     idempotencyKey: idempotencyKey,
   );
   @override
-  Future<CustomerReorderPreview> previewReorder(String orderId) async =>
-      CustomerReorderPreview(
-        orderId: orderId,
-        shopId: '20000000-0000-4000-8000-000000000001',
-        items: const [
-          CustomerReorderItem(
-            orderItemId: '85000000-0000-4000-8000-000000000001',
-            publicationId: orderTestPublication,
-            name: _privatePreview,
-            requestedQuantity: 1,
-            allowedQuantity: 1,
-            availability: CustomerReorderAvailability.available,
-            historicalPriceClp: 1100,
-            currentPriceClp: 1200,
-            currentCompareAtPriceClp: null,
-            currentPromotionName: null,
-            priceDifferenceClp: 100,
-          ),
-        ],
-        serverTime: orderTestNow,
-      );
+  Future<CustomerReorderPreview> previewReorder(String orderId) async {
+    previewCalls++;
+    if (check != null) await check!.future;
+    return CustomerReorderPreview(
+      orderId: orderId,
+      shopId: '20000000-0000-4000-8000-000000000001',
+      items: [
+        CustomerReorderItem(
+          orderItemId: '85000000-0000-4000-8000-000000000001',
+          publicationId: orderTestPublication,
+          name: _privatePreview,
+          requestedQuantity: 1,
+          allowedQuantity: price == null ? 0 : 1,
+          availability: price == null
+              ? CustomerReorderAvailability.unavailable
+              : CustomerReorderAvailability.available,
+          historicalPriceClp: 1100,
+          currentPriceClp: price,
+          currentCompareAtPriceClp: null,
+          currentPromotionName: null,
+          priceDifferenceClp: price == null ? null : price! - 1100,
+        ),
+      ],
+      serverTime: orderTestNow.add(Duration(seconds: previewCalls)),
+    );
+  }
+
   @override
   Future<CustomerReorderResult> applyReorder({
     required String orderId,

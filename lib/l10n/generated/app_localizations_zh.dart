@@ -2005,6 +2005,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get ordersReorderApply => 'Agregar disponibles al carro';
 
   @override
+  String get ordersReorderChanged =>
+      'Revisa los cambios de precio o disponibilidad antes de agregar los productos.';
+
+  @override
   String get ordersReorderApplying => 'Actualizando el carro…';
 
   @override
@@ -4227,6 +4231,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get ordersReorderApply => '将可购商品加入购物车';
+
+  @override
+  String get ordersReorderChanged => '添加商品前，请确认价格或库存变化。';
 
   @override
   String get ordersReorderApplying => '正在更新购物车…';

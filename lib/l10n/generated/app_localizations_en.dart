@@ -1983,6 +1983,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get ordersReorderApply => 'Add available items to cart';
 
   @override
+  String get ordersReorderChanged =>
+      'Review changes to prices or availability before adding items.';
+
+  @override
   String get ordersReorderApplying => 'Updating your cart…';
 
   @override

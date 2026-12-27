@@ -579,6 +579,7 @@
   "ordersReorderHistoricalPrice": "Prezzo dell’ordine",
   "ordersReorderUnavailable": "Non disponibile",
   "ordersReorderApply": "Aggiungi disponibili al carrello",
+  "ordersReorderChanged": "Controlla le variazioni di prezzo o disponibilità prima di aggiungere i prodotti.",
   "ordersReorderApplying": "Aggiornamento del carrello…",
   "ordersReorderResultAdded": "Articoli aggiunti",
   "ordersReorderResultSkipped": "Articoli non aggiunti",

@@ -907,6 +907,7 @@
   "ordersReorderHistoricalPrice": "Precio del pedido",
   "ordersReorderUnavailable": "No disponible",
   "ordersReorderApply": "Agregar disponibles al carro",
+  "ordersReorderChanged": "Revisa los cambios de precio o disponibilidad antes de agregar los productos.",
   "ordersReorderApplying": "Actualizando el carro…",
   "ordersReorderResultAdded": "Artículos agregados",
   "ordersReorderResultSkipped": "Artículos no agregados",

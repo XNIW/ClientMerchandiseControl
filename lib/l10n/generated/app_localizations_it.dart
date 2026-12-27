@@ -2009,6 +2009,10 @@ class AppLocalizationsIt extends AppLocalizations {
   String get ordersReorderApply => 'Aggiungi disponibili al carrello';
 
   @override
+  String get ordersReorderChanged =>
+      'Controlla le variazioni di prezzo o disponibilità prima di aggiungere i prodotti.';
+
+  @override
   String get ordersReorderApplying => 'Aggiornamento del carrello…';
 
   @override

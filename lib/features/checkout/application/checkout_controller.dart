@@ -277,17 +277,25 @@ final class CheckoutController extends Notifier<CheckoutState> {
     }
     return _serialize(() async {
       final generation = ++_generation;
-      await _loadReceipt(generation, cart: state.cart);
-      if (!_isCurrent(generation)) return;
-      final context = _captureContext();
-      final pending = state.pendingOperation;
-      if (context == null ||
-          !_isCurrentContext(context) ||
-          pending == null ||
-          !_sameOrderAttempt(pending, expected)) {
-        return;
+      // Al rientro online può terminare la lettura del carrello vuoto.
+      // La verifica esplicita usa il carrello del journal fino all'ACK.
+      _settlingOrderGeneration = generation;
+      try {
+        await _loadReceipt(generation, cart: state.cart);
+        if (!_isCurrent(generation)) return;
+        final context = _captureContext();
+        final pending = state.pendingOperation;
+        if (context == null ||
+            !_isCurrentContext(context) ||
+            pending == null ||
+            !_sameOrderAttempt(pending, expected)) {
+          return;
+        }
+        await _executeOrder(pending, context);
+      } finally {
+        if (_settlingOrderGeneration == generation)
+          _settlingOrderGeneration = null;
       }
-      await _executeOrder(pending, context);
     });
   }
 
@@ -1622,6 +1630,11 @@ final class CheckoutController extends Notifier<CheckoutState> {
   }
 
   bool _isCurrentContext(_CheckoutContext context) {
+    // Un ACK può precedere il frame che applica le dipendenze invalidate.
+    // La lettura dello stato riallinea il notifier prima di usare ref.read.
+    if (_disposed || state.status == CheckoutViewStatus.authRequired) {
+      return false;
+    }
     return _isCurrent(context.generation) &&
         _ownerSubjectId == context.ownerSubjectId &&
         _shopSlug == context.shopSlug &&

@@ -33,6 +33,38 @@ void main() {
     await repository.dispose();
   });
 
+  test(
+    'il cambio negozio nello stesso backend mantiene la sessione e il listener',
+    () async {
+      final shop = StateProvider<String>((ref) => 'storefront-test');
+      repository.currentCustomer = _customer('restored');
+      container.dispose();
+      container = ProviderContainer(
+        overrides: [
+          appConfigProvider.overrideWith(
+            (ref) =>
+                AppConfig.authFlowTest(storefrontShopSlug: ref.watch(shop)),
+          ),
+          authRepositoryFactoryProvider.overrideWithValue(
+            (_) async => repository,
+          ),
+          authCallbackSourceProvider.overrideWithValue(callbackSource),
+        ],
+      );
+      container.read(authControllerProvider);
+      await _settle();
+      final authenticated = container.read(authControllerProvider);
+      expect(authenticated, isA<AuthAuthenticated>());
+      for (final slug in ['storefront-second', 'storefront-test']) {
+        container.read(shop.notifier).state = slug;
+        expect(container.read(appConfigProvider).storefrontShopSlug, slug);
+        expect(container.read(authControllerProvider), same(authenticated));
+        await _settle();
+        expect(callbackSource.hasListener, isTrue);
+      }
+    },
+  );
+
   test('development resta guest e non inizializza Auth remoto', () async {
     var factoryCalls = 0;
     final developmentContainer = ProviderContainer(

@@ -56,7 +56,22 @@ final class AuthController extends Notifier<AuthState> {
 
   @override
   AuthState build() {
-    final config = ref.watch(appConfigProvider);
+    // La sessione appartiene al backend. Lo slug cambia il perimetro di
+    // carrello e ordini, senza chiudere le sottoscrizioni Auth e PKCE.
+    ref.watch(
+      appConfigProvider.select(
+        (value) => (
+          value.environment,
+          value.supabaseUrl,
+          value.supabasePublishableKey,
+          value.authRedirectUri,
+          value.googleAuthEnabled,
+          value.releaseConfigSha256,
+          value.testConfigSha256,
+        ),
+      ),
+    );
+    final config = ref.read(appConfigProvider);
     _config = config;
     _validator = ref.read(authCallbackValidatorProvider);
     _errorMapper = ref.read(authErrorMapperProvider);

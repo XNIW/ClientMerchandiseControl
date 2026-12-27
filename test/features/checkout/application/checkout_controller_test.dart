@@ -25,7 +25,7 @@ import '../checkout_test_support.dart';
 import '../../../support/collecting_observability.dart';
 
 void main() {
-  for (final phase in ['lettura', 'salvataggio', 'conflitto']) {
+  for (final phase in ['verifica', 'lettura', 'salvataggio', 'conflitto']) {
     test(
       'R13 refresh carrello durante $phase non ripete la creazione',
       () async {
@@ -63,6 +63,8 @@ void main() {
                 ? checkoutTestOrderResponse(
                     status: CheckoutOrderRemoteStatus.idempotencyConflict,
                   )
+                : phase == 'verifica'
+                ? read.future
                 : ok,
           );
         if (phase == 'lettura') repository.readOrderOutcome = read.future;
@@ -84,10 +86,16 @@ void main() {
           (st) => st.pendingOperation != null && !st.isBusy,
         );
         if (phase == 'salvataggio') store.saveBarrier = save;
-        final retry = container
-            .read(checkoutControllerProvider.notifier)
-            .retry();
+        final ctrl = container.read(checkoutControllerProvider.notifier);
+        final retry = phase == 'verifica'
+            ? ctrl.verifyFromCart(store.draft!)
+            : ctrl.retry();
         switch (phase) {
+          case 'verifica':
+            await _waitFor(
+              container,
+              (_) => repository.orderRequests.isNotEmpty,
+            );
           case 'lettura':
             await _waitFor(
               container,

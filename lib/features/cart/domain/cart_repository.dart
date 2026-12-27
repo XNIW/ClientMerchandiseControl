@@ -47,3 +47,34 @@ abstract interface class CustomerCartRepository {
     required String idempotencyKey,
   });
 }
+
+/// Le righe in attesa di ACK hanno un solo destinatario, anche dopo un riavvio.
+typedef GuestMergeAttempt = ({
+  List<CartLine> items,
+  int expectedVersion,
+  String idempotencyKey,
+});
+
+abstract interface class GuestMergeJournal implements GuestCartStore {
+  Future<GuestMergeAttempt?> beginMerge({
+    required String owner,
+    required String shopSlug,
+    required int expectedVersion,
+    required String Function() newKey,
+    String? replaceConflict,
+  });
+
+  Future<List<CartLine>> retainedItems({
+    required String owner,
+    required String shopSlug,
+    Set<String> remove = const {},
+    bool clear = false,
+  });
+
+  Future<CustomerCartSnapshot> finishMerge({
+    required String owner,
+    required String shopSlug,
+    required String key,
+    required Set<String> rejected,
+  });
+}

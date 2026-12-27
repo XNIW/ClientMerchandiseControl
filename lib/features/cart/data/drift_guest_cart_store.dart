@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
 
 import '../../storefront/cache/storefront_cache_database.dart';
@@ -6,7 +9,7 @@ import '../domain/cart_failure.dart';
 import '../domain/cart_models.dart';
 import '../domain/cart_repository.dart';
 
-final class DriftGuestCartStore implements GuestCartStore {
+final class DriftGuestCartStore implements GuestMergeJournal {
   const DriftGuestCartStore(this._database);
 
   static final _shopSlug = RegExp(r'^[a-z0-9][a-z0-9-]{2,62}$');
@@ -177,6 +180,172 @@ final class DriftGuestCartStore implements GuestCartStore {
       });
     });
   }
+
+  String _scope(String owner, String shop) =>
+      sha256.convert(utf8.encode('$owner|$shop')).toString();
+
+  Future<QueryRow?> _journal(String scope) => _database
+      .customSelect(
+        'SELECT * FROM guest_merge_journal WHERE scope = ?',
+        variables: [Variable.withString(scope)],
+      )
+      .getSingleOrNull();
+
+  List<StorefrontGuestCartItemRow> _journalRows(QueryRow record) {
+    final values = jsonDecode(record.read<String>('items')) as List;
+    return values
+        .map(
+          (value) => StorefrontGuestCartItemRow.fromJson(
+            value as Map<String, dynamic>,
+          ),
+        )
+        .toList();
+  }
+
+  @override
+  Future<GuestMergeAttempt?> beginMerge({
+    required String owner,
+    required String shopSlug,
+    required int expectedVersion,
+    required String Function() newKey,
+    String? replaceConflict,
+  }) => _guard(
+    () => _database.transaction(() async {
+      _requireShopSlug(shopSlug);
+      _requirePublicationId(owner);
+      final scope = _scope(owner, shopSlug);
+      final saved = await _journal(scope);
+      if (replaceConflict != null &&
+          saved?.read<String>('request_key') != replaceConflict) {
+        throw const CartRepositoryException(CartFailureKind.conflict);
+      }
+      final rows = saved == null
+          ? await _readRows(shopSlug)
+          : _journalRows(saved);
+      if (rows.isEmpty && saved == null) return null;
+      if (rows.isEmpty) throw const FormatException('guest_merge_empty');
+      final items = _snapshot(shopSlug, rows).items;
+      final reuse = saved != null && replaceConflict == null;
+      final key = reuse ? saved.read<String>('request_key') : newKey();
+      _requirePublicationId(key);
+      final version = reuse
+          ? saved.read<int>('expected_version')
+          : expectedVersion;
+      if (!reuse) {
+        // La transazione sposta le righe nel journal PRIMA della RPC. Uno
+        // switch di account non le rende di nuovo candidabili come ospite.
+        await _database.customStatement(
+          'INSERT OR REPLACE INTO guest_merge_journal (scope, request_key, expected_version, items) VALUES (?, ?, ?, ?)',
+          [
+            scope,
+            key,
+            version,
+            jsonEncode(rows.map((row) => row.toJson()).toList()),
+          ],
+        );
+        if (saved == null) {
+          await (_database.delete(
+            _database.storefrontGuestCartItems,
+          )..where((t) => t.shopSlug.equals(shopSlug))).go();
+        }
+      }
+      return (items: items, expectedVersion: version, idempotencyKey: key);
+    }),
+  );
+
+  @override
+  Future<CustomerCartSnapshot> finishMerge({
+    required String owner,
+    required String shopSlug,
+    required String key,
+    required Set<String> rejected,
+  }) => _guard(
+    () => _database.transaction(() async {
+      final scope = _scope(owner, shopSlug);
+      final saved = await _journal(scope);
+      if (saved == null || saved.read<String>('request_key') != key) {
+        throw const CartRepositoryException(CartFailureKind.conflict);
+      }
+      final rows = _journalRows(saved);
+      final original = _snapshot(shopSlug, rows);
+      if (!original.items
+          .map((item) => item.publicationId)
+          .toSet()
+          .containsAll(rejected)) {
+        throw const FormatException('guest_merge_unexpected_rejection');
+      }
+      // Un rifiuto appartiene ad A. Non ripubblicarlo nel carrello ospite
+      // e non attribuirgli aggiunte avvenute dopo la presa in carico.
+      for (final row in rows) {
+        if (rejected.contains(row.publicationId)) {
+          await _database.customStatement(
+            'INSERT OR REPLACE INTO guest_merge_rejections(scope, publication, item) VALUES (?, ?, ?)',
+            [scope, row.publicationId, jsonEncode(row.toJson())],
+          );
+        } else {
+          await _removeRejected(scope, row.publicationId);
+        }
+      }
+      final retained = await _readRejected(scope, shopSlug);
+      await _database.customStatement(
+        'DELETE FROM guest_merge_journal WHERE scope = ?',
+        [scope],
+      );
+      return retained;
+    }),
+  );
+
+  Future<void> _removeRejected(
+    String scope,
+    String id,
+  ) => _database.customStatement(
+    'DELETE FROM guest_merge_rejections WHERE scope = ? AND publication = ?',
+    [scope, id],
+  );
+
+  Future<CustomerCartSnapshot> _readRejected(
+    String scope,
+    String shopSlug,
+  ) async {
+    final records = await _database
+        .customSelect(
+          'SELECT publication, item FROM guest_merge_rejections WHERE scope = ? ORDER BY publication LIMIT $customerCartMaximumLines',
+          variables: [Variable.withString(scope)],
+        )
+        .get();
+    final rows = records.map((record) {
+      final row = StorefrontGuestCartItemRow.fromJson(
+        jsonDecode(record.read<String>('item')) as Map<String, dynamic>,
+      );
+      if (row.publicationId != record.read<String>('publication'))
+        throw const FormatException('guest_merge_row');
+      return row;
+    }).toList();
+    return _snapshot(shopSlug, rows);
+  }
+
+  @override
+  Future<List<CartLine>> retainedItems({
+    required String owner,
+    required String shopSlug,
+    Set<String> remove = const {},
+    bool clear = false,
+  }) => _guard(
+    () => _database.transaction(() async {
+      final scope = _scope(owner, shopSlug);
+      if (clear) {
+        await _database.customStatement(
+          'DELETE FROM guest_merge_rejections WHERE scope = ?',
+          [scope],
+        );
+      } else {
+        for (final id in remove) {
+          await _removeRejected(scope, id);
+        }
+      }
+      return (await _readRejected(scope, shopSlug)).items;
+    }),
+  );
 
   Future<StorefrontGuestCartItemRow?> _find(
     String shopSlug,

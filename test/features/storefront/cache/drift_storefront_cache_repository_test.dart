@@ -24,7 +24,7 @@ void main() {
   tearDown(() => database.close());
 
   test(
-    'schema v4 crea cache, favorite, cart e refresh trigger bounded',
+    'schema v5 crea cache, favorite, cart e refresh trigger bounded',
     () async {
       final rows = await database
           .customSelect(
@@ -37,7 +37,7 @@ void main() {
           .get();
       final names = rows.map((row) => row.read<String>('name')).toSet();
 
-      expect(database.schemaVersion, 4);
+      expect(database.schemaVersion, 5);
       expect(
         names,
         containsAll({

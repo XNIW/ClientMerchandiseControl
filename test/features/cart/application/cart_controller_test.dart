@@ -1,4 +1,11 @@
 import 'dart:async';
+import 'dart:io';
+import 'package:client_merchandise_control/features/cart/presentation/add_to_cart_button.dart';
+import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
+import 'package:flutter/material.dart';
+import 'package:client_merchandise_control/features/cart/data/drift_guest_cart_store.dart';
+import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_database.dart';
+import 'package:drift/native.dart';
 
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/core/observability/observability_event.dart';
@@ -30,6 +37,582 @@ final _identityProvider = StateProvider<AuthenticatedCustomer?>((ref) => null);
 final _cartShopProvider = StateProvider<String>((ref) => 'storefront-test');
 
 void main() {
+  const shop = 'storefront-test';
+  const clientB = '10000000-0000-4000-8000-000000000002';
+  const key1 = '60000000-0000-4000-8000-000000000001';
+  const key2 = '60000000-0000-4000-8000-000000000002';
+  final a = _identity().subjectId;
+  testWidgets('R08 99 unità rifiutate non bloccano il nuovo acquisto', (
+    tester,
+  ) async {
+    final first = await tester.runAsync(() async {
+      final db = StorefrontCacheDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final store = DriftGuestCartStore(db);
+      await store.setProduct(shopSlug: shop, product: _product(), quantity: 99);
+      await store.beginMerge(
+        owner: a,
+        shopSlug: shop,
+        expectedVersion: 4,
+        newKey: () => key1,
+      );
+      await store.finishMerge(
+        owner: a,
+        shopSlug: shop,
+        key: key1,
+        rejected: {_publicationId},
+      );
+      final remote = _FakeRemoteRepository(
+        readResponse: CartRemoteResponse(
+          status: CartRemoteStatus.ok,
+          snapshot: _snapshot(source: CartSource.account, version: 4),
+        ),
+      );
+      final cont = _container(
+        guest: store,
+        remote: remote,
+        identity: _identity(),
+        keyFactory: () => key2,
+      );
+      addTearDown(cont.dispose);
+      final aa = await _waitFor(
+        cont,
+        (st) => st.status == CartViewStatus.ready,
+      );
+      expect(aa.snapshot!.unavailableItemCount, 1);
+      return cont;
+    });
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: first!,
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(body: AddToCartButton(product: _product())),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final btn = tester.widget<FilledButton>(find.byType(FilledButton));
+    expect(btn.onPressed, isNotNull);
+  });
+  test('R08 i rifiuti di sessioni diverse non bloccano il replay', () async {
+    final db = StorefrontCacheDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = DriftGuestCartStore(db);
+    final ids = <String>{};
+    for (var i = 1; i <= customerCartMaximumLines; i++) {
+      final id = '30000000-0000-4000-8000-${i.toString().padLeft(12, "0")}';
+      ids.add(id);
+      await store.setProduct(
+        shopSlug: shop,
+        product: _product(publicationId: id),
+        quantity: 1,
+      );
+    }
+    await store.beginMerge(
+      owner: a,
+      shopSlug: shop,
+      expectedVersion: 4,
+      newKey: () => key1,
+    );
+    await store.finishMerge(owner: a, shopSlug: shop, key: key1, rejected: ids);
+    await store.setProduct(shopSlug: shop, product: _product(), quantity: 2);
+    await store.beginMerge(
+      owner: a,
+      shopSlug: shop,
+      expectedVersion: 5,
+      newKey: () => key2,
+    );
+    final shown = await store.finishMerge(
+      owner: a,
+      shopSlug: shop,
+      key: key2,
+      rejected: {_publicationId},
+    );
+    expect(shown.items, hasLength(customerCartMaximumLines));
+    final more = await store.retainedItems(
+      owner: a,
+      shopSlug: shop,
+      remove: {shown.items.first.publicationId},
+    );
+    expect(more, hasLength(customerCartMaximumLines));
+    expect(more.map((row) => row.publicationId), contains(_publicationId));
+    final still = await store.beginMerge(
+      owner: a,
+      shopSlug: shop,
+      expectedVersion: 6,
+      newKey: () => key1,
+    );
+    expect(still, isNull);
+  });
+  test('R08 la riaggiunta usa la quantità account', () async {
+    final db = StorefrontCacheDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = DriftGuestCartStore(db);
+    await store.setProduct(shopSlug: shop, product: _product(), quantity: 3);
+    await store.beginMerge(
+      owner: a,
+      shopSlug: shop,
+      expectedVersion: 4,
+      newKey: () => key1,
+    );
+    await store.finishMerge(
+      owner: a,
+      shopSlug: shop,
+      key: key1,
+      rejected: {_publicationId},
+    );
+    final remote = _FakeRemoteRepository(
+      readResponse: CartRemoteResponse(
+        status: CartRemoteStatus.ok,
+        snapshot: _snapshot(source: CartSource.account, version: 4),
+      ),
+      mutationOutcomes: [
+        CartRemoteResponse(
+          status: CartRemoteStatus.ok,
+          snapshot: _snapshot(
+            source: CartSource.account,
+            version: 5,
+            items: [_line(_publicationId)],
+          ),
+        ),
+      ],
+    );
+    final first = _container(
+      guest: store,
+      remote: remote,
+      identity: _identity(),
+      keyFactory: () => key2,
+    );
+    addTearDown(first.dispose);
+    final aa = await _waitFor(first, (st) => st.status == CartViewStatus.ready);
+    expect(aa.snapshot!.unavailableItemCount, 1);
+    await first.read(cartControllerProvider.notifier).addProduct(_product());
+    expect(remote.mutationRequests.single.quantity, 1);
+  });
+  for (final clear in [true, false]) {
+    test('R08 rimozione definitiva del rifiuto con clear=$clear', () async {
+      final db = StorefrontCacheDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final store = DriftGuestCartStore(db);
+      await store.setProduct(shopSlug: shop, product: _product(), quantity: 2);
+      await store.setProduct(
+        shopSlug: shop,
+        product: _product(publicationId: _rejectedId),
+        quantity: 3,
+      );
+      final remote = _FakeRemoteRepository(
+        readResponse: CartRemoteResponse(
+          status: CartRemoteStatus.ok,
+          snapshot: _snapshot(source: CartSource.account, version: 4),
+        ),
+        mergeOutcomes: [
+          CartRemoteResponse(
+            status: CartRemoteStatus.partial,
+            snapshot: _snapshot(
+              source: CartSource.account,
+              version: 5,
+              items: [_line(_publicationId)],
+            ),
+            rejectedPublicationIds: [_rejectedId],
+          ),
+          CartRemoteResponse(
+            status: CartRemoteStatus.merged,
+            snapshot: _snapshot(
+              source: CartSource.account,
+              version: 7,
+              items: [if (!clear) _line(_publicationId), _line(_rejectedId)],
+            ),
+          ),
+        ],
+      );
+      final first = _container(
+        guest: store,
+        remote: remote,
+        identity: _identity(),
+      );
+      addTearDown(first.dispose);
+      final aa = await _waitFor(
+        first,
+        (st) => st.notice == CartNoticeKind.partialMerge,
+      );
+      expect(aa.snapshot!.items.length, 2);
+
+      final remaining = clear ? <CartLine>[] : [_line(_publicationId)];
+      remote.mutationOutcomes.add(
+        CartRemoteResponse(
+          status: CartRemoteStatus.ok,
+          snapshot: _snapshot(
+            source: CartSource.account,
+            version: 6,
+            items: remaining,
+          ),
+        ),
+      );
+      if (clear) {
+        await first.read(cartControllerProvider.notifier).clear();
+      } else {
+        await first.read(cartControllerProvider.notifier).remove(_rejectedId);
+      }
+      final after = first.read(cartControllerProvider);
+      expect(
+        after.snapshot!.items.where((x) => x.publicationId == _rejectedId),
+        isEmpty,
+      );
+      await first.read(cartControllerProvider.notifier).refresh();
+      final count = first
+          .read(cartControllerProvider)
+          .snapshot!
+          .items
+          .where((x) => x.publicationId == _rejectedId)
+          .length;
+      expect(count, 0);
+      expect(remote.mutationRequests, hasLength(clear ? 1 : 0));
+      expect(remote.mergeCalls, 1);
+    });
+  }
+  test('R08 migrazione 4 → 5 conserva carrello, journal e conflitto', () async {
+    final dir = await Directory.systemTemp.createTemp('guest-ack-');
+    addTearDown(() => dir.delete(recursive: true));
+    StorefrontCacheDatabase open() =>
+        StorefrontCacheDatabase(NativeDatabase(File('${dir.path}/cart.db')));
+    final db = open();
+    final store = DriftGuestCartStore(db);
+    await store.setProduct(shopSlug: shop, product: _product(), quantity: 2);
+    await db.customStatement('DROP TABLE guest_merge_journal');
+    await db.customStatement('PRAGMA user_version=4');
+    await db.close();
+    final next = open();
+    addTearDown(next.close);
+    final disk = DriftGuestCartStore(next);
+    expect((await disk.read(shopSlug: shop)).totalQuantity, 2);
+    final begin = await disk.beginMerge(
+      owner: a,
+      shopSlug: shop,
+      expectedVersion: 4,
+      newKey: () => key1,
+    );
+    expect(begin!.items.single.quantity, 2);
+    final retry = await disk.beginMerge(
+      owner: a,
+      shopSlug: shop,
+      expectedVersion: 5,
+      newKey: () => key2,
+      replaceConflict: key1,
+    );
+    expect(retry!.expectedVersion, 5);
+    expect(retry.idempotencyKey, key2);
+    await expectLater(
+      disk.finishMerge(owner: a, shopSlug: shop, key: key1, rejected: {}),
+      throwsA(isA<CartRepositoryException>()),
+    );
+    await disk.finishMerge(owner: a, shopSlug: shop, key: key2, rejected: {});
+    expect(
+      await disk.beginMerge(
+        owner: a,
+        shopSlug: shop,
+        expectedVersion: 6,
+        newKey: () => key1,
+      ),
+      isNull,
+    );
+  });
+  test('R08 journal corrotto preservato e isolato da B', () async {
+    final db = StorefrontCacheDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = DriftGuestCartStore(db);
+    await store.setProduct(shopSlug: shop, product: _product(), quantity: 2);
+    await store.beginMerge(
+      owner: a,
+      shopSlug: shop,
+      expectedVersion: 4,
+      newKey: () => key1,
+    );
+    await db.customStatement("update guest_merge_journal set items='['");
+    final remote = _FakeRemoteRepository(
+      readResponse: CartRemoteResponse(
+        status: CartRemoteStatus.ok,
+        snapshot: _snapshot(source: CartSource.account, version: 4),
+      ),
+    );
+    final first = _container(
+      guest: store,
+      remote: remote,
+      identity: _identity(),
+    );
+    addTearDown(first.dispose);
+    final aa = await _waitFor(
+      first,
+      (st) => st.status != CartViewStatus.loading,
+    );
+    expect(aa.status, CartViewStatus.failure);
+    final second = _container(
+      guest: store,
+      remote: remote,
+      identity: _identity(subjectId: clientB),
+      keyFactory: () => key2,
+    );
+    addTearDown(second.dispose);
+    final bb = await _waitFor(
+      second,
+      (st) => st.status == CartViewStatus.ready,
+    );
+    expect(remote.mergeCalls, 0);
+    expect(bb.snapshot!.items, isEmpty);
+    expect(
+      (await db.customSelect('select * from guest_merge_journal').get()).length,
+      1,
+    );
+  });
+  test(
+    'R08 merge concorrenti, un solo destinatario, rifiuto estraneo senza effetti',
+    () async {
+      final db = StorefrontCacheDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final store = DriftGuestCartStore(db);
+      await store.setProduct(shopSlug: shop, product: _product(), quantity: 2);
+      final attempts = await Future.wait([
+        store.beginMerge(
+          owner: a,
+          shopSlug: shop,
+          expectedVersion: 4,
+          newKey: () => key1,
+        ),
+        store.beginMerge(
+          owner: clientB,
+          shopSlug: shop,
+          expectedVersion: 4,
+          newKey: () => key2,
+        ),
+      ]);
+      expect(attempts.first, isNotNull);
+      expect(attempts.last, isNull);
+      await expectLater(
+        store.finishMerge(
+          owner: a,
+          shopSlug: shop,
+          key: key1,
+          rejected: {_rejectedId},
+        ),
+        throwsA(isA<CartRepositoryException>()),
+      );
+      expect(
+        (await store.beginMerge(
+          owner: a,
+          shopSlug: shop,
+          expectedVersion: 5,
+          newKey: () => key2,
+        ))!.idempotencyKey,
+        key1,
+      );
+      expect(
+        await store.beginMerge(
+          owner: clientB,
+          shopSlug: shop,
+          expectedVersion: 5,
+          newKey: () => key2,
+        ),
+        isNull,
+      );
+    },
+  );
+  test('R08 riga rifiutata di A non trasferita a B', () async {
+    final db = StorefrontCacheDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = DriftGuestCartStore(db);
+    await store.setProduct(shopSlug: shop, product: _product(), quantity: 2);
+    await store.setProduct(
+      shopSlug: shop,
+      product: _product(publicationId: _rejectedId),
+      quantity: 3,
+    );
+    final remote = _FakeRemoteRepository(
+      readResponse: CartRemoteResponse(
+        status: CartRemoteStatus.ok,
+        snapshot: _snapshot(source: CartSource.account, version: 4),
+      ),
+      mergeOutcomes: [
+        CartRemoteResponse(
+          status: CartRemoteStatus.partial,
+          snapshot: _snapshot(
+            source: CartSource.account,
+            version: 5,
+            items: [_line(_publicationId)],
+          ),
+          rejectedPublicationIds: [_rejectedId],
+        ),
+        CartRemoteResponse(
+          status: CartRemoteStatus.merged,
+          snapshot: _snapshot(
+            source: CartSource.account,
+            version: 5,
+            items: [_line(_rejectedId)],
+          ),
+        ),
+      ],
+    );
+    final first = _container(
+      guest: store,
+      remote: remote,
+      identity: _identity(),
+    );
+    addTearDown(first.dispose);
+    final aa = await _waitFor(
+      first,
+      (st) => st.notice == CartNoticeKind.partialMerge,
+    );
+    expect(aa.snapshot!.items.length, 2);
+    final second = _container(
+      guest: store,
+      remote: remote,
+      identity: _identity(subjectId: clientB),
+      keyFactory: () => key2,
+    );
+    addTearDown(second.dispose);
+    final bb = await _waitFor(
+      second,
+      (st) => st.status == CartViewStatus.ready,
+    );
+    expect(remote.mergeCalls, 1);
+    expect(bb.snapshot!.items, isEmpty);
+  });
+  test('R08 recupero A elabora separatamente le nuove righe ospite', () async {
+    final db = StorefrontCacheDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    final store = DriftGuestCartStore(db);
+    await store.setProduct(shopSlug: shop, product: _product(), quantity: 2);
+    await store.beginMerge(
+      owner: a,
+      shopSlug: shop,
+      expectedVersion: 4,
+      newKey: () => key1,
+    );
+    await store.setProduct(
+      shopSlug: shop,
+      product: _product(publicationId: _rejectedId),
+      quantity: 3,
+    );
+    final remote = _FakeRemoteRepository(
+      readResponse: CartRemoteResponse(
+        status: CartRemoteStatus.ok,
+        snapshot: _snapshot(
+          source: CartSource.account,
+          version: 5,
+          items: [_line(_publicationId)],
+        ),
+      ),
+      mergeOutcomes: [
+        CartRemoteResponse(
+          status: CartRemoteStatus.merged,
+          snapshot: _snapshot(
+            source: CartSource.account,
+            version: 5,
+            idempotent: true,
+            items: [_line(_publicationId)],
+          ),
+        ),
+        CartRemoteResponse(
+          status: CartRemoteStatus.merged,
+          snapshot: _snapshot(
+            source: CartSource.account,
+            version: 6,
+            items: [_line(_publicationId), _line(_rejectedId)],
+          ),
+        ),
+      ],
+    );
+    final first = _container(
+      guest: store,
+      remote: remote,
+      identity: _identity(),
+      keyFactory: () => key2,
+    );
+    addTearDown(first.dispose);
+    final aa = await _waitFor(first, (st) => st.status == CartViewStatus.ready);
+    expect(aa.snapshot!.unavailableItemCount, 0);
+    expect(remote.mergeCalls, 2);
+  });
+
+  test(
+    'R08 riavvio dopo ACK perso isola B e conserva la chiave e la versione di A',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('guest-ack-');
+      addTearDown(() => dir.delete(recursive: true));
+      StorefrontCacheDatabase open() =>
+          StorefrontCacheDatabase(NativeDatabase(File('${dir.path}/cart.db')));
+      final db = open();
+      final store = DriftGuestCartStore(db);
+      await store.setProduct(
+        shopSlug: 'storefront-test',
+        product: _product(),
+        quantity: 2,
+      );
+      final remote = _FakeRemoteRepository(
+        readResponse: CartRemoteResponse(
+          status: CartRemoteStatus.ok,
+          snapshot: _snapshot(source: CartSource.account, version: 4),
+        ),
+        mergeOutcomes: [
+          const CartRepositoryException(CartFailureKind.timeout),
+          CartRemoteResponse(
+            status: CartRemoteStatus.merged,
+            snapshot: _snapshot(
+              source: CartSource.account,
+              version: 5,
+              idempotent: true,
+              items: [_line(_publicationId)],
+            ),
+          ),
+        ],
+      );
+      final first = _container(
+        guest: store,
+        remote: remote,
+        identity: _identity(),
+      );
+      await _waitFor(
+        first,
+        (state) => state.failureKind == CartFailureKind.timeout,
+      );
+      first.dispose();
+      await db.close();
+      final reopened = open();
+      addTearDown(reopened.close);
+      final disk = DriftGuestCartStore(reopened);
+      final second = _container(
+        guest: disk,
+        remote: remote,
+        identity: _identity(subjectId: '10000000-0000-4000-8000-000000000002'),
+      );
+      addTearDown(second.dispose);
+      await _waitFor(second, (state) => state.status != CartViewStatus.loading);
+      expect(remote.mergeCalls, 1);
+      expect(second.read(cartControllerProvider).snapshot!.items, isEmpty);
+      remote.readResponse = CartRemoteResponse(
+        status: CartRemoteStatus.ok,
+        snapshot: _snapshot(source: CartSource.account, version: 6),
+      );
+      final third = _container(
+        guest: disk,
+        remote: remote,
+        identity: _identity(),
+        keyFactory: () => '60000000-0000-4000-8000-000000000002',
+      );
+      addTearDown(third.dispose);
+      final recovered = await _waitFor(
+        third,
+        (state) => state.status != CartViewStatus.loading,
+      );
+      expect(recovered.snapshot!.items, isEmpty);
+      expect(recovered.snapshot!.version, 6);
+      expect(remote.mergeVersions, [4, 4]);
+      expect(remote.mergeKeys.toSet(), hasLength(1));
+      await third.read(cartControllerProvider.notifier).refresh();
+      expect(remote.mergeCalls, 2);
+    },
+  );
+
   test('refresh checkout conserva add diverso ammesso nella coda', () async {
     final firstAck = Completer<CartRemoteResponse>();
     final remote = _FakeRemoteRepository(
@@ -1455,7 +2038,7 @@ void _registerQueueCleanup(
 }
 
 ProviderContainer _container({
-  required _FakeGuestStore guest,
+  required GuestCartStore guest,
   _FakeRemoteRepository? remote,
   AuthenticatedCustomer? identity,
   String Function()? keyFactory,

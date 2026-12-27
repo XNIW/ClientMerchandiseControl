@@ -27,12 +27,7 @@ class AddToCartButton extends ConsumerWidget {
     final busy = cart.busyPublicationIds.contains(product.id);
     final unavailable =
         product.availability == StorefrontAvailability.unavailable;
-    final currentQuantity =
-        cart.snapshot?.items
-            .where((line) => line.publicationId == product.id)
-            .firstOrNull
-            ?.quantity ??
-        0;
+    final currentQuantity = cart.snapshot?.orderedQuantity(product.id) ?? 0;
     final exceedsLimit = currentQuantity + quantity > 99;
     final actionLabel = quantity == 1
         ? l10n.cartAddAction

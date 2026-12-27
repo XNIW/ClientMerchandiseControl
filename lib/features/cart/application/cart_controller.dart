@@ -15,6 +15,7 @@ import '../../auth/domain/auth_state.dart';
 import '../domain/cart_action_result.dart';
 import '../domain/cart_failure.dart';
 import '../domain/cart_models.dart';
+import '../domain/cart_repository.dart';
 import 'cart_providers.dart';
 import 'cart_state.dart';
 
@@ -32,6 +33,8 @@ final class CartController extends Notifier<CartState> {
   Future<void>? _operation;
   final _adding = <(int, String)>{};
   _PendingMerge? _pendingMerge;
+  List<CartLine> _retained = const [];
+  CustomerCartSnapshot? _accountSnapshot;
   _PendingMutation? _pendingMutation;
   _PendingRevalidation? _pendingRevalidation;
 
@@ -76,6 +79,8 @@ final class CartController extends Notifier<CartState> {
     _contextKey = contextKey;
     _shopSlug = shopSlug;
     _pendingMerge = null;
+    _retained = const [];
+    _accountSnapshot = null;
     _pendingMutation = null;
     _pendingRevalidation = null;
     final authenticated = subjectId != null;
@@ -169,10 +174,7 @@ final class CartController extends Notifier<CartState> {
       );
       try {
         final snapshot = _requireSnapshot();
-        final current = snapshot.items
-            .where((item) => item.publicationId == product.id)
-            .firstOrNull;
-        final target = (current?.quantity ?? 0) + quantity;
+        final target = snapshot.orderedQuantity(product.id) + quantity;
         if (quantity < 1 || target > customerCartMaximumQuantity) {
           throw const CartRepositoryException(CartFailureKind.limitReached);
         }
@@ -351,6 +353,24 @@ final class CartController extends Notifier<CartState> {
         _setReady(updated, notice: CartNoticeKind.removed);
         return;
       }
+      final store = ref.read(guestCartStoreProvider);
+      final account = _accountSnapshot;
+      if (store is GuestMergeJournal &&
+          account != null &&
+          state.snapshot?.items.any(
+                (item) => item.isGuest && item.publicationId == publicationId,
+              ) ==
+              true) {
+        final remaining = await store.retainedItems(
+          owner: context.subjectId!,
+          shopSlug: context.shopSlug,
+          remove: {publicationId},
+        );
+        if (!_isCurrentContext(context)) return;
+        _retained = remaining;
+        _setReady(account, notice: CartNoticeKind.removed);
+        return;
+      }
       await _prepareReservationMutation(context, publicationId);
       if (!_isCurrentContext(context)) return;
       await _runMutation(
@@ -439,17 +459,45 @@ final class CartController extends Notifier<CartState> {
           snapshot.source != CartSource.account) {
         throw const FormatException('cart_read_snapshot');
       }
-      if (guest.isEmpty && _pendingMerge == null) {
+      final store = ref.read(guestCartStoreProvider);
+      final newKey = ref.read(customerIdempotencyKeyFactoryProvider);
+      final attempt = store is GuestMergeJournal
+          ? await store.beginMerge(
+              owner: context.subjectId!,
+              shopSlug: shopSlug,
+              expectedVersion: snapshot.version,
+              newKey: newKey,
+            )
+          : null;
+      if (!_isCurrentContext(context)) return;
+      if (store is GuestMergeJournal
+          ? attempt == null
+          : guest.isEmpty && _pendingMerge == null) {
+        _pendingMerge = null;
+        if (store is GuestMergeJournal) {
+          final retained = await store.retainedItems(
+            owner: context.subjectId!,
+            shopSlug: shopSlug,
+            remove: snapshot.items.map((row) => row.publicationId).toSet(),
+          );
+          if (!_isCurrentContext(context)) return;
+          _retained = retained;
+        }
         _setReady(snapshot, generation: generation);
         return;
       }
-      final pending =
-          _pendingMerge ??
-          _PendingMerge(
-            items: guest.items,
-            expectedVersion: snapshot.version,
-            idempotencyKey: ref.read(customerIdempotencyKeyFactoryProvider)(),
-          );
+      final pending = attempt != null
+          ? _PendingMerge(
+              items: attempt.items,
+              expectedVersion: attempt.expectedVersion,
+              idempotencyKey: attempt.idempotencyKey,
+            )
+          : _pendingMerge ??
+                _PendingMerge(
+                  items: guest.items,
+                  expectedVersion: snapshot.version,
+                  idempotencyKey: newKey(),
+                );
       _pendingMerge = pending;
       await _executeMerge(
         pending,
@@ -498,14 +546,26 @@ final class CartController extends Notifier<CartState> {
           remote.source != CartSource.account) {
         throw const FormatException('cart_merge_snapshot');
       }
+      final store = ref.read(guestCartStoreProvider);
       if (response.status == CartRemoteStatus.versionConflict) {
         if (!allowConflictRetry) {
           throw const CartRepositoryException(CartFailureKind.conflict);
         }
+        final newKey = ref.read(customerIdempotencyKeyFactoryProvider);
+        final attempt = store is GuestMergeJournal
+            ? await store.beginMerge(
+                owner: context.subjectId!,
+                shopSlug: context.shopSlug,
+                expectedVersion: remote.version,
+                newKey: newKey,
+                replaceConflict: pending.idempotencyKey,
+              )
+            : null;
+        if (!_isCurrentContext(context)) return;
         final retry = _PendingMerge(
           items: pending.items,
           expectedVersion: remote.version,
-          idempotencyKey: ref.read(customerIdempotencyKeyFactoryProvider)(),
+          idempotencyKey: attempt?.idempotencyKey ?? newKey(),
         );
         _pendingMerge = retry;
         await _executeMerge(
@@ -528,15 +588,48 @@ final class CartController extends Notifier<CartState> {
         current = readback;
       }
       final rejected = response.rejectedPublicationIds.toSet();
-      final retained = await ref
-          .read(guestCartStoreProvider)
-          .retainOnly(shopSlug: context.shopSlug, publicationIds: rejected);
+      final retained = store is GuestMergeJournal
+          ? await store.finishMerge(
+              owner: context.subjectId!,
+              shopSlug: context.shopSlug,
+              key: pending.idempotencyKey,
+              rejected: rejected,
+            )
+          : await store.retainOnly(
+              shopSlug: context.shopSlug,
+              publicationIds: rejected,
+            );
       if (!_isCurrentContext(context)) return;
       _pendingMerge = null;
+      _retained = retained.items;
+      if (store is GuestMergeJournal) {
+        final next = await store.beginMerge(
+          owner: context.subjectId!,
+          shopSlug: context.shopSlug,
+          expectedVersion: current.version,
+          newKey: ref.read(customerIdempotencyKeyFactoryProvider),
+        );
+        if (!_isCurrentContext(context)) return;
+        if (next != null) {
+          final followUp = _PendingMerge(
+            items: next.items,
+            expectedVersion: next.expectedVersion,
+            idempotencyKey: next.idempotencyKey,
+          );
+          _pendingMerge = followUp;
+          await _executeMerge(
+            followUp,
+            fallbackSnapshot: current,
+            context: context,
+            allowConflictRetry: true,
+          );
+          return;
+        }
+      }
       _setReady(
-        current.withGuestRetained(retained.items),
+        current,
         generation: context.generation,
-        notice: rejected.isEmpty
+        notice: _retained.isEmpty
             ? CartNoticeKind.merged
             : CartNoticeKind.partialMerge,
       );
@@ -692,6 +785,18 @@ final class CartController extends Notifier<CartState> {
               : CartNoticeKind.limitReached,
         );
         return _result(context, CartActionOutcome.rejected, failure: failure);
+      }
+      final store = ref.read(guestCartStoreProvider);
+      if (store is GuestMergeJournal && _retained.isNotEmpty) {
+        final remaining = await store.retainedItems(
+          owner: context.subjectId!,
+          shopSlug: context.shopSlug,
+          clear: pending.request.operation == CartMutationOperation.clear,
+          remove: {if (pending.request.publicationId case final id?) id},
+        );
+        if (!_isCurrentContext(context))
+          return _result(context, CartActionOutcome.contextChanged);
+        _retained = remaining;
       }
       _pendingMutation = null;
       // AddToCartButton riceve il risultato direttamente: nessun listener può
@@ -964,6 +1069,10 @@ final class CartController extends Notifier<CartState> {
     CartNoticeKind? notice,
   }) {
     if (generation != null && !_isCurrent(generation)) return;
+    if (snapshot.source == CartSource.account) {
+      _accountSnapshot = snapshot;
+      snapshot = snapshot.withGuestRetained(_retained);
+    }
     _publish(
       CartState(
         status: CartViewStatus.ready,
@@ -1003,6 +1112,8 @@ final class CartController extends Notifier<CartState> {
     _contextKey = null;
     _lastState = null;
     _pendingMerge = null;
+    _retained = const [];
+    _accountSnapshot = null;
     _pendingMutation = null;
     _pendingRevalidation = null;
     state = CartState.loading(isAuthenticated: isAuthenticated);

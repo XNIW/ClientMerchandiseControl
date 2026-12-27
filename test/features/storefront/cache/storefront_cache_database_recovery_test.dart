@@ -21,7 +21,7 @@ void main() {
     }
   });
 
-  test('schema v4 riapre senza perdere una cache compatibile', () async {
+  test('schema v5 riapre senza perdere una cache compatibile', () async {
     final first = StorefrontCacheDatabase(NativeDatabase(File(databasePath)));
     await first.customStatement(
       "INSERT INTO storefront_cache_metadata "
@@ -47,7 +47,7 @@ void main() {
   });
 
   test(
-    'migration v1 a v4 aggiunge favorite, cart e refresh senza perdere cache',
+    'migrazione v1 a v5 aggiunge favorite, cart e refresh senza perdere cache',
     () async {
       final legacy = StorefrontCacheDatabase(
         NativeDatabase(File(databasePath)),
@@ -107,7 +107,7 @@ void main() {
       expect(
         (await migrated.customSelect('PRAGMA user_version').get()).single
             .read<int>('user_version'),
-        4,
+        5,
       );
     },
   );
@@ -141,7 +141,7 @@ void main() {
       expect(
         (await migrated.customSelect('PRAGMA user_version').get()).single
             .read<int>('user_version'),
-        4,
+        5,
       );
     },
   );

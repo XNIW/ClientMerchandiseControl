@@ -124,6 +124,18 @@ final class CustomerCartSnapshot {
   int get unavailableItemCount =>
       items.where((item) => !item.isAvailable).length;
 
+  // Una riga locale rifiutata non fa parte delle quantità dell'account.
+  int orderedQuantity(String publicationId) =>
+      items
+          .where(
+            (line) =>
+                line.publicationId == publicationId &&
+                (!isAuthenticated || !line.isGuest),
+          )
+          .firstOrNull
+          ?.quantity ??
+      0;
+
   CustomerCartSnapshot withGuestRetained(List<CartLine> retained) {
     if (retained.isEmpty) return this;
     final remoteIds = items.map((item) => item.publicationId).toSet();

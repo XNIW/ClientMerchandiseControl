@@ -10,7 +10,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 part 'storefront_cache_database.g.dart';
 
-const storefrontCacheSchemaVersion = 4;
+const storefrontCacheSchemaVersion = 5;
 
 @DataClassName('StorefrontCacheMetadataRow')
 class StorefrontCacheMetadata extends Table {
@@ -219,6 +219,7 @@ class StorefrontCacheDatabase extends _$StorefrontCacheDatabase {
       await _createFavoriteIndex();
       await _createGuestCartIndex();
       await _createGuestCartProductRefreshTrigger();
+      await _createGuestMergeJournal();
     },
     onUpgrade: (migrator, from, to) async {
       if (from < 2) {
@@ -229,6 +230,7 @@ class StorefrontCacheDatabase extends _$StorefrontCacheDatabase {
         await migrator.createTable(storefrontGuestCartItems);
         await _createGuestCartIndex();
       }
+      if (from < 5) await _createGuestMergeJournal();
       if (from < 4) {
         await _createGuestCartProductRefreshTrigger();
       }
@@ -243,6 +245,21 @@ class StorefrontCacheDatabase extends _$StorefrontCacheDatabase {
     'ON storefront_favorites '
     '(shop_slug, updated_at DESC, publication_id)',
   );
+
+  Future<void> _createGuestMergeJournal() async {
+    await customStatement(
+      'CREATE TABLE IF NOT EXISTS guest_merge_journal ('
+      'scope TEXT PRIMARY KEY NOT NULL, request_key TEXT NOT NULL, '
+      'expected_version INTEGER NOT NULL CHECK(expected_version >= 0), '
+      'items TEXT NOT NULL)',
+    );
+
+    await customStatement(
+      'CREATE TABLE IF NOT EXISTS guest_merge_rejections ('
+      'scope TEXT NOT NULL, publication TEXT NOT NULL, item TEXT NOT NULL, '
+      'PRIMARY KEY(scope, publication))',
+    );
+  }
 
   Future<void> _createGuestCartIndex() => customStatement(
     'CREATE INDEX storefront_guest_cart_order_idx '

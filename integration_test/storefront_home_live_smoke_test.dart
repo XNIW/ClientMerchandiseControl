@@ -7,13 +7,17 @@ import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/core/config/app_environment.dart';
 import 'package:client_merchandise_control/features/home/application/home_controller.dart';
 import 'package:client_merchandise_control/features/home/presentation/home_screen.dart';
+import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
+import 'package:client_merchandise_control/features/storefront/data/storefront_catalog_dto.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_models.dart';
+import 'package:client_merchandise_control/features/storefront/domain/storefront_repository.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
 import 'support/product_image_assertions.dart';
+import 'support/store_readiness.dart';
 
 void main() => registerHomeSmoke(requirePromotion: true);
 
@@ -89,11 +93,58 @@ void registerHomeSmoke({required bool requirePromotion}) {
                 identical(widget.products, list),
           );
       final visible = requirePromotion ? data.offers : data.featured;
-      final renderedProduct = visible.first;
+      final renderedProduct = requirePromotion
+          ? visible.firstWhere(
+              (p) => p.promotion != null && p.images != null && p.hasDiscount,
+              orElse: () =>
+                  fail('Serve una promozione con immagine e prezzo ridotto.'),
+            )
+          : visible.first;
+      if (requirePromotion) {
+        final shop = config.storefrontShopSlug!;
+        final rpc = container.read(storefrontRpcInvokerProvider);
+        final offers = StorefrontCatalogDto.decodeCatalog(
+          await rpc('storefront_offers_v1', {
+            'p_shop_slug': shop,
+            'p_limit': data.settings.maximumPageSize,
+          }),
+        );
+        final detail = await container
+            .read(storefrontRepositoryProvider)
+            .fetchProductDetail(
+              shopSlug: shop,
+              publicationId: renderedProduct.id,
+              cancellation: StorefrontRequestCancellation(),
+            );
+        final fulfillment =
+            await rpc('storefront_fulfillment_options_v1', {
+                  'p_shop_slug': shop,
+                })
+                as Map;
+        final now = DateTime.parse(fulfillment['serverTime'] as String);
+        final offer = offers.items.singleWhere(
+          (p) => p.id == renderedProduct.id,
+        );
+        expect(sameActivePromotion(renderedProduct, offer, now), isTrue);
+        expect(sameActivePromotion(renderedProduct, detail, now), isTrue);
+      }
       final card = find.descendant(
         of: section(visible),
         matching: find.byKey(ValueKey('home-product-${renderedProduct.id}')),
       );
+      if (card.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          card,
+          220,
+          scrollable: find
+              .descendant(
+                of: section(visible),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+          maxScrolls: 60,
+        );
+      }
       await tester.ensureVisible(card);
       await tester.pumpAndSettle();
       expect(card, findsOneWidget);
@@ -106,7 +157,9 @@ void registerHomeSmoke({required bool requirePromotion}) {
           : data.featured.any((item) => item.images != null)
           ? data.featured
           : data.offers;
-      final photo = withImage.firstWhere((item) => item.images != null);
+      final photo = requirePromotion
+          ? renderedProduct
+          : withImage.firstWhere((item) => item.images != null);
       final rail = section(withImage);
       await expectDecodedProductImage(
         tester,

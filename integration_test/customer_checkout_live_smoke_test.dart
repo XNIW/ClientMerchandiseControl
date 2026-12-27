@@ -8,7 +8,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:integration_test/integration_test.dart';
 
-void main() {
+import 'support/store_readiness.dart';
+
+void main() => registerCheckoutSmoke(requireSlots: false);
+
+void registerCheckoutSmoke({required bool requireSlots}) {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('adapter checkout legge il contratto pubblico staging reale', (
@@ -46,6 +50,14 @@ void main() {
       'points=${options.pickupPoints.length} '
       'zones=${options.deliveryZones.length} slots=${options.slots.length}',
     );
+    if (requireSlots) {
+      expect(
+        hasPurchaseSlots(options),
+        isTrue,
+        reason:
+            'Servono fasce future collegate a un punto di ritiro e a una zona abilitati.',
+      );
+    }
     binding.reportData = <String, Object?>{
       'transport': 'anonymous-http-postgrest',
       'adapter': 'SupabaseCheckoutRepository',
@@ -55,6 +67,7 @@ void main() {
       'pickupPointCount': options.pickupPoints.length,
       'deliveryZoneCount': options.deliveryZones.length,
       'slotCount': options.slots.length,
+      'purchaseSlotsChecked': requireSlots,
       'elapsedMs': stopwatch.elapsedMilliseconds,
       'internalIdentifiers': 'absent-by-strict-parser',
       'result': 'PASS',

@@ -73,14 +73,25 @@ void main() {
         photo,
         find.ancestor(of: grid, matching: find.byType(Scrollable)).first,
       );
-      await tester.ensureVisible(
-        find.byKey(ValueKey('catalog-category-${state.categories.first.slug}')),
-      );
+      final selectedSlug = state.categories.first.slug;
+      final category = find.byKey(ValueKey('catalog-category-$selectedSlug'));
+      // La ricerca della prima foto può aver smontato l'intestazione.
+      if (category.evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          category,
+          -220,
+          scrollable: find
+              .descendant(
+                of: find.byKey(const PageStorageKey<String>('catalog-scroll')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+          maxScrolls: 60,
+        );
+      }
+      await tester.ensureVisible(category);
       await tester.pumpAndSettle();
-
-      final selectedCategory = state.categories.first;
-      final selectedSlug = selectedCategory.slug;
-      await tester.tap(find.byKey(ValueKey('catalog-category-$selectedSlug')));
+      await tester.tap(category);
       await tester.pump();
       await _waitForSelectedCategory(tester, container, selectedSlug);
 

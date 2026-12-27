@@ -184,6 +184,23 @@ def target_connection(service, config, connection_type='direct', endpoint=None):
             "connect_timeout=10 gssencmode=disable")
 
 
+def connection_failure(stderr):
+    """Espone solo una categoria costante, senza riportare parametri di libpq."""
+    message = stderr.lower()
+    for stage, indicators in (
+        ('configuration', ('definition of service', 'service file', 'invalid connection option')),
+        ('resolution', ('could not translate host name', 'could not resolve host')),
+        ('tls_handshake', ('certificate', 'ssl error', 'server does not support ssl')),
+        ('authentication_missing_password', ('no password supplied',)),
+        ('authentication', ('password authentication failed', 'no pg_hba.conf entry')),
+        ('transport', ('connection refused', 'network is unreachable', 'timeout expired',
+                       'no route to host', 'connection timed out')),
+    ):
+        if any(indicator in message for indicator in indicators):
+            return stage
+    return 'connection_or_query'
+
+
 def connection_errors(snapshot):
     observed = snapshot.get('connection_identity') if isinstance(snapshot, dict) else None
     expected = {'current_user': READONLY_ROLE, 'session_user': READONLY_ROLE,
@@ -286,17 +303,14 @@ def main():
             revision = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
             started = datetime.now(timezone.utc)
             monotonic_started = time.monotonic()
-            env = dict(os.environ, PGCONNECT_TIMEOUT='10', PGOPTIONS='-c default_transaction_read_only=on')
+            env = dict(os.environ, PGCONNECT_TIMEOUT='10', PGOPTIONS='-c default_transaction_read_only=on',
+                       LC_ALL='C', PGCLIENTENCODING='UTF8')
             result = subprocess.run(['psql', '-X', '-w', '-Atq', '-v', 'ON_ERROR_STOP=1',
                                      connection], input=query(manifest, connection_only=args.connection_only),
                                     text=True, capture_output=True, env=env, timeout=30)
             if result.returncode:
                 # Non stampare stderr: può contenere dati del service o del server.
-                failure = 'connection_or_query'
-                if 'certificate' in result.stderr.lower() or 'ssl error' in result.stderr.lower():
-                    failure = 'tls_handshake'
-                elif 'password authentication failed' in result.stderr.lower():
-                    failure = 'authentication'
+                failure = connection_failure(result.stderr)
                 print(f'BACKEND_CONNECTION BLOCKED attempted=true stage={failure} schema=NOT_RUN')
                 return 2
             finished = datetime.now(timezone.utc)

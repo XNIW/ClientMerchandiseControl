@@ -308,6 +308,11 @@ class ConnectionTransportTest(unittest.TestCase):
 
     def test_transport_failure_is_not_mislabeled_as_schema_incompatibility(self):
         for message, stage in [('SSL error: certificate verify failed secret-value', 'tls_handshake'),
+                               ('definition of service "secret-value" not found', 'configuration'),
+                               ('could not translate host name "secret-value" to address', 'resolution'),
+                               ('connection to secret-value failed: Connection refused', 'transport'),
+                               ('connection to secret-value failed: timeout expired', 'transport'),
+                               ('fe_sendauth: no password supplied secret-value', 'authentication_missing_password'),
                                ('password authentication failed secret-value', 'authentication'),
                                ('could not connect secret-value', 'connection_or_query')]:
             with self.subTest(stage=stage):

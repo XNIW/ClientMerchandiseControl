@@ -1,5 +1,10 @@
 """Regressioni del pilota, senza credenziali, rete o dispositivi."""
 import json
+import datetime as dt
+import contextlib
+import io
+import sys
+import uuid
 from pathlib import Path
 import subprocess as sp
 import tempfile
@@ -44,11 +49,31 @@ class PilotTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             pilot.private(link)
 
+    def test_android_marker_absence_is_explicit_and_transport_errors_propagate(self):
+        with patch.object(pilot.sp, "run") as result:
+            result.return_value = sp.CompletedProcess([], 0, b"CMC054TEST\nOK", b"")
+            device = pilot.Device(False, "emulator-5500", b"42")
+            marker = "cmc054r-20261227000000-cut-android.pass"
+            for rc, raw in ((0, b"cat: No such file or directory"), (0, b""), (0, b"present:"),
+                            (255, b"missing"), (1, b"present:42")):
+                result.return_value = sp.CompletedProcess([], rc, raw, b"")
+                with self.assertRaises(RuntimeError):
+                    device.read(marker)
+            for raw, expected in ((b"missing", b""), (b"present:42", b"42")):
+                result.return_value = sp.CompletedProcess([], 0, raw, b"")
+                self.assertEqual(device.read(marker), expected)
+                self.assertEqual(result.call_args.args[0][3:5], ["shell", "-T"])
+            result.reset_mock()
+            for name in ("../pass", "-x", "pass;exit"):
+                with self.assertRaises(RuntimeError):
+                    device.read(name)
+            result.assert_not_called()
+
     def test_transport_loss_is_not_process_exit(self):
         with patch.object(pilot.Device, "call") as call, patch.object(pilot.sp, "run") as result:
             call.return_value = b"CMC054TEST"
             device = pilot.Device(False, "emulator-5500", b"42")
-            call.return_value = b"42"
+            call.side_effect = lambda *args: b"present:42" if "-T" in args else b"42"
             for rc, err in ((255, b""), (1, b"device offline"), (0, b"")):
                 result.return_value = sp.CompletedProcess([], rc, b"", err)
                 with self.assertRaises(RuntimeError):
@@ -74,15 +99,27 @@ class PilotTest(unittest.TestCase):
         gate = pilot.runpy.run_path(str(pilot.GATE))
         target = gate["connection_target"](cfg)
         digest = pilot.hashlib.sha256(self.input.read_bytes()).hexdigest()
-        for fault in ("", "connection-only", "live", "bytes"):
+        identity = dict(current_user=gate['READONLY_ROLE'], session_user=gate['READONLY_ROLE'],
+                        database="postgres", transaction_read_only="on", superuser=False,
+                        create_role=False, create_db=False, replication=False)
+        revision = pilot.client_revision()
+        for fault in ("", "connection-only", "live", "bytes", "stale", "scope", "role", "commit"):
             stages = []
 
             def invoke(args, step, **kwargs):
                 if args[0] == "dart":
                     return b"a" * 64
+                if args[0] == "git":
+                    return revision.encode()
                 stages.append(step)
+                instant = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=int(fault == "stale"))
                 self.save(args[-1].name, {
                     "project_ref": pilot.PROJECT, "environment": "staging", "result": "PASS",
+                    "started_at_utc": instant.isoformat(), "checked_at_utc": instant.isoformat(),
+                    "schema_version": 2, "errors": [], "client_commit": "other" if fault == "commit" else revision,
+                    "manifest_sha256": pilot.hashlib.sha256(gate["MANIFEST"].read_bytes()).hexdigest(),
+                    "scope": "live_schema" if step == "live" or fault == "scope" else "live_connection_identity",
+                    "connection_identity": {} if fault == "role" else identity,
                     "connection": {} if fault == step else target, "connection_result": "PASS",
                     "schema_result": "PASS" if step == "live" else "NOT_RUN",
                     "config_sha256": digest if fault != "bytes" else "b" * 64,
@@ -98,6 +135,179 @@ class PilotTest(unittest.TestCase):
                     self.assertIn("default_transaction_read_only=on", conn)
                     self.assertEqual(stages, ["connection-only", "live"])
 
+    def test_checker_writes_both_receipts_for_the_runner_without_conversion(self):
+        # Trasporto PostgreSQL e attestazione Dart simulati. Le ricevute restano nel
+        # temporaneo del test e vengono lette dal preflight senza riscrittura.
+        gate = pilot.runpy.run_path(str(pilot.GATE))
+        manifest = json.loads(gate["MANIFEST"].read_bytes())
+        self.save("input.json", {"APP_ENV": "staging", "SUPABASE_URL": f"https://{pilot.PROJECT}.supabase.co"})
+        versions = {r["migration"].split("_")[0] for r in manifest["rpcs"]}
+        versions.update(r["version"] for r in manifest["required_migrations"])
+        identity = dict(current_user=gate['READONLY_ROLE'], session_user=gate['READONLY_ROLE'],
+                        database="postgres", transaction_read_only="on", superuser=False,
+                        create_role=False, create_db=False, replication=False)
+        real_run = sp.run
+        real_command = pilot.command
+        steps = []
+
+        def transport(args, **kwargs):
+            if args[0] == "git":
+                return real_run(args, **kwargs)
+            self.assertEqual(args[0], "psql")
+            self.assertEqual(kwargs["input"], gate["query"](manifest, connection_only=steps[-1] == "connection-only"))
+            response = dict(connection_identity=identity, observed_at=dt.datetime.now(dt.timezone.utc).isoformat(),
+                            migrations=sorted(versions), rpcs=manifest["rpcs"], indexes=manifest["indexes"])
+            return sp.CompletedProcess(args, 0, json.dumps(response), "")
+
+        def invoke(args, step, **kwargs):
+            if args[0] == "dart":
+                return b"a" * 64
+            if args[0] == "git":
+                return real_command(args, step, **kwargs)
+            self.assertEqual(args[:3], ["python3", "-B", pilot.GATE])
+            steps.append(step)
+            with patch.object(sys, "argv", list(map(str, args[2:]))), patch.object(sp, "run", side_effect=transport), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(gate["main"](), 0)
+
+        with patch.object(pilot, "command", side_effect=invoke), \
+                patch.dict(pilot.os.environ, {"CMC_BACKEND_PGSERVICE": pilot.SERVICE,
+                                              "PATH": pilot.os.environ["PATH"]}, clear=True):
+            pilot.preflight(self.input, self.folder)
+        self.assertEqual(steps, ["connection-only", "live"])
+
+    def test_every_read_requires_unfiltered_visibility_and_observer(self):
+        manifest = self.example_manifest()
+        sql = pilot.counts_sql(manifest)
+        self.assertIn("row_security_active(t)", sql)
+        self.assertIn("session_user=current_user", sql)
+        self.assertIn("has_table_privilege", sql)
+        self.assertEqual(sql.count("::regclass"), 12)
+        self.assertIn("'public.pos_sales'::regclass", sql)
+        with patch.object(pilot, "command", return_value=json.dumps(dict(
+                visible=False, scope=True, counts=pilot.BASELINE, order=None))):
+            with self.assertRaises(RuntimeError):
+                pilot.observe(self.folder, manifest, "db", "start", pilot.BASELINE)
+        self.assertFalse((self.folder / "start.json").exists())
+
+    @staticmethod
+    def example_manifest():
+        name = "cmc054r-20261227000000-cut-ios"
+        ids = {k: str(uuid.uuid4()) for k in ("shopId", "owner", "ownerB", "slot", "publication", "promotion", "pickup")}
+        end = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=20)
+        return dict(ids, namespace=name, shop=name + "-s", secondShop=name + "-t", case="cut",
+                    stage="staging", project=pilot.PROJECT, mode="pickup", query="Café", expiresAt=end.isoformat(),
+                    unitPrice=1990, subtotal=3980, expectedTotal=3980, catalogVersion=7)
+
+    def test_changed_owner_configuration_and_revision_cannot_reuse_baseline(self):
+        original = self.example_manifest()
+        data = json.dumps(original).encode()
+        self.save("input.json", {"callback": "test"})
+        pilot.bind_inputs("prepare", self.folder, data, self.input)
+        pilot.bind_inputs("prepare", self.folder, data, self.input)
+        with self.assertRaises(RuntimeError):
+            pilot.bind_inputs("prepare", self.folder, data + b" ", self.input)
+        self.save("baseline.json", {})
+        with self.assertRaises(RuntimeError):
+            pilot.bind_inputs("prepare", self.folder, data, self.input)
+        for action in ("run", "verify"):
+            pilot.bind_inputs(action, self.folder, data, self.input)
+            with self.assertRaises(RuntimeError):
+                other = json.dumps(dict(original, ownerB=str(uuid.uuid4()))).encode()
+                pilot.bind_inputs(action, self.folder, other, self.input)
+            with patch.object(pilot, "client_revision", return_value="b" * 40), self.assertRaises(RuntimeError):
+                pilot.bind_inputs(action, self.folder, data, self.input)
+        self.save("input.json", {"callback": "other"})
+        with self.assertRaises(RuntimeError):
+            pilot.bind_inputs("verify", self.folder, data, self.input)
+        with self.assertRaises(RuntimeError):
+            pilot.bind_inputs("prepare", self.folder, data, self.input)
+
+    def test_bundle_includes_nested_files(self):
+        nested = self.folder / "Runner.app" / "Frameworks"
+        nested.mkdir(parents=True)
+        (nested / "data").write_bytes(b"one")
+        initial = pilot.bundle_digest(nested.parent)
+        (nested / "data").write_bytes(b"two")
+        self.assertNotEqual(initial, pilot.bundle_digest(nested.parent))
+
+    def test_retry_only_revokes_on_the_owned_installation_and_keeps_failure(self):
+        manifest = self.example_manifest()
+        prefix = manifest['namespace'] + '.'
+        original = b'{"pid":8,"phase":"logout"}'
+        for marker in (b'{"pid":9}', b'{"pid":8}', b'{"pid":'):
+            with self.subTest(marker=marker), patch.object(pilot, 'Device', autospec=True) as factory:
+                folder = self.folder / uuid.uuid4().hex
+                folder.mkdir()
+                device = factory.return_value
+                device.start.return_value = 9
+                files = {prefix + 'fail': original, prefix + 'extra': b'invio inatteso'}
+                device.read.side_effect = lambda name: files.get(name, b'')
+
+                def response(name, data):
+                    self.assertEqual(name, prefix + 'retry-revocations')
+                    files[prefix + 'revocation-pass-' + data.decode()] = marker
+
+                device.write.side_effect = response
+                if marker == b'{"pid":9}':
+                    pilot.retry_revocations(device, folder, manifest)
+                    receipt, = folder.glob('retry-*.json')
+                    self.assertEqual(json.loads(receipt.read_bytes())['pid'], 9)
+                    receipt.unlink()
+                else:
+                    with self.assertRaises((ValueError, RuntimeError)):
+                        pilot.retry_revocations(device, folder, manifest)
+                device.owned.assert_called_once()
+                device.stop_failed.assert_called_once_with(8)
+                device.install.assert_not_called()
+                device.cleanup.assert_not_called()
+                self.assertEqual(files[prefix + 'fail'], original)
+                self.assertEqual(files[prefix + 'extra'], b'invio inatteso')
+                self.assertNotIn(prefix + 'pass', files)
+                self.assertFalse((folder / 'journey.json').exists())
+
+    def test_consumed_revocation_after_timeout_only_reads_the_same_attempt(self):
+        manifest = self.example_manifest()
+        prefix = manifest['namespace'] + '.'
+        files = {prefix + 'fail': b'{"pid":8}'}
+        with patch.object(pilot, 'Device', autospec=True) as factory:
+            device = factory.return_value
+            device.read.side_effect = lambda name: files.get(name, b'')
+            device.start.side_effect = [9, 10]
+            with patch.object(pilot.time, 'monotonic', side_effect=[0, 181, 182, 365]):
+                for _ in range(2):
+                    with self.assertRaisesRegex(RuntimeError, 'esito revoca incerto'):
+                        pilot.retry_revocations(device, self.folder, manifest)
+            device.start.assert_called_once()
+            device.write.assert_called_once()
+            nonce = device.write.call_args.args[1].decode()
+            files[prefix + 'revocation-fail-' + nonce] = b'{"pid":9}'
+            with self.assertRaisesRegex(RuntimeError, 'ancora in sospeso'):
+                pilot.retry_revocations(device, self.folder, manifest)
+            device.start.assert_called_once()
+            device.stop_failed.assert_called_once_with(8)
+            with patch.object(pilot.time, 'monotonic', side_effect=[0, 181]):
+                with self.assertRaisesRegex(RuntimeError, 'esito revoca incerto'):
+                    pilot.retry_revocations(device, self.folder, manifest)
+            device.stop_failed.assert_called_with(9)
+            self.assertEqual(device.start.call_count, 2)
+
+    def test_start_read_failure_does_not_consume_bundle(self):
+        manifest = self.example_manifest()
+        self.save('input.json', {'STOREFRONT_SHOP_SLUG': manifest['shop']})
+        contents = json.dumps(manifest).encode()
+        pilot.bind_inputs('prepare', self.folder, contents, self.input)
+        self.save('baseline.json', dict(visible=True, scope=True, counts=pilot.BASELINE, order=None))
+        with patch.object(pilot, 'preflight', return_value=('digest', 'conn')), \
+                patch.object(pilot, 'command', return_value=pilot.client_revision().encode()), \
+                patch.object(pilot, 'bundle_digest', return_value='b' * 64), \
+                patch.object(pilot, 'observe', side_effect=RuntimeError('offline')) as observe:
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, 'offline'):
+                    pilot.run('run', self.input, self.folder, manifest, True, contents, None)
+            self.assertEqual(observe.call_count, 2)
+        self.assertFalse((self.folder / 'bundle.json').exists())
+
     def test_verify_requires_original_counts_offline_and_restart(self):
         manifest = {"case": "cut", "namespace": "run"}
         self.save("journey.json", {"quote": "Q", "order": "O", "namespace": "run"})
@@ -105,14 +315,14 @@ class PilotTest(unittest.TestCase):
         for stage in ("baseline", "start", "before", "commit", "offline", "end"):
             counts = (pilot.QUOTED if stage == "before" else
                       pilot.BASELINE if stage in ("baseline", "start") else pilot.ACCEPTED)
-            self.save(stage + ".json", {"scope": True, "counts": counts,
+            self.save(stage + ".json", {"visible": True, "scope": True, "counts": counts,
                                          "order": "O" if counts == pilot.ACCEPTED else None})
         pilot.verify_receipts(self.folder, manifest)
         for stage in ("commit", "offline"):
-            self.save(stage + ".json", {"order": "O", "scope": True, "counts": [2, *pilot.ACCEPTED[1:]]})
+            self.save(stage + ".json", {"order": "O", "visible": True, "scope": True, "counts": [2, *pilot.ACCEPTED[1:]]})
             with self.assertRaises(pilot.Failure):
                 pilot.verify_receipts(self.folder, manifest)
-            self.save(stage + ".json", {"order": "O", "scope": True, "counts": pilot.ACCEPTED})
+            self.save(stage + ".json", {"order": "O", "visible": True, "scope": True, "counts": pilot.ACCEPTED})
         self.save("restart.json", {"first": 1, "second": 1, "upperBoundMs": 4510})
         with self.assertRaises(pilot.Failure):
             pilot.verify_receipts(self.folder, manifest)

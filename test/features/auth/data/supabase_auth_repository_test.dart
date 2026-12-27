@@ -39,6 +39,41 @@ void main() {
 
   tearDown(() => port.dispose());
 
+  test('la revoca del pilota verifica tutta la coda prima di agire', () async {
+    final session = _session(
+      expiresAt: DateTime.now().millisecondsSinceEpoch ~/ 1000 + 600,
+    ).toJson();
+    final current = jsonEncode(session);
+    final other = jsonEncode({
+      ...session,
+      'user': {..._sdkUser().toJson(), 'id': 'altro'},
+    });
+    var checks = 0;
+    Future<void> check(List<String> items, String? owner) =>
+        verifyRevocationOwners(
+          items,
+          owners: {'sdk-subject'},
+          verify: (_) async {
+            checks++;
+            return owner;
+          },
+        );
+    for (final items in [
+      <String>[],
+      [current, other],
+      [jsonEncode(_session(expiresAt: 1).toJson())],
+      [
+        jsonEncode({...session, 'access_token': 'invalido'}),
+      ],
+    ]) {
+      await expectLater(check(items, 'sdk-subject'), throwsStateError);
+    }
+    expect(checks, 0);
+    await expectLater(check([current], 'altro'), throwsStateError);
+    await check([current], 'sdk-subject');
+    expect(checks, 2);
+  });
+
   for (final offline in [false, true]) {
     test(
       'pilota TEST, errore dopo login revoca solo la sessione verificata, offline=$offline',

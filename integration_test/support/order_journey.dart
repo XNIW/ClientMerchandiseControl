@@ -46,7 +46,7 @@ void registerOrderJourney(
           binding.completed &&
           binding.failureMethodsDetails.isEmpty &&
           Invoker.current?.liveTest.state.result.isFailing == false &&
-          !await run.file('extra').exists(),
+          !await run.file(run.unexpectedSendMarker).exists(),
       'chiusura',
     );
     await run.mark('pass');
@@ -113,6 +113,7 @@ abstract base class OrderJourney implements CheckoutPort {
   bool allowSend = false;
   bool canRetry = false;
   int reads = 0;
+  String get unexpectedSendMarker => 'extra';
   File file(String key) => File('$path/${data['namespace']}.$key');
   Future<void> mark(String key, [Map<String, Object?> other = const {}]) async {
     final tmp = file('$key.tmp');
@@ -152,7 +153,9 @@ abstract base class OrderJourney implements CheckoutPort {
     }
     final elapsed = Stopwatch()..start();
     if (!allowSend) {
-      file('extra').writeAsStringSync('invio inatteso', flush: true);
+      file(
+        unexpectedSendMarker,
+      ).writeAsStringSync('invio inatteso', flush: true);
       throw StateError('invio inatteso');
     }
     allowSend = false;

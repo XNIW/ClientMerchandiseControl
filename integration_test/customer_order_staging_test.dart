@@ -6,10 +6,12 @@ import 'package:client_merchandise_control/bootstrap.dart';
 import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
 import 'package:client_merchandise_control/core/backend/backend_readiness_state.dart';
 import 'package:client_merchandise_control/core/backend/secure_supabase_auth_storage.dart';
+import 'package:client_merchandise_control/core/backend/supabase_bootstrap.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/core/config/app_environment.dart';
 import 'package:client_merchandise_control/core/config/release_config_attestation.dart';
 import 'package:client_merchandise_control/features/auth/application/auth_controller.dart';
+import 'package:client_merchandise_control/features/auth/data/supabase_auth_repository.dart';
 import 'package:client_merchandise_control/features/auth/domain/auth_state.dart';
 import 'package:client_merchandise_control/features/cart/application/cart_providers.dart';
 import 'package:client_merchandise_control/features/cart/data/supabase_customer_cart_repository.dart';
@@ -75,6 +77,7 @@ final class _Staging extends OrderJourney {
   final network = _OfflineStart();
   int? _contextVersion;
   String? _verifiedOwner;
+  String? _revocationNonce;
   String? _quoteId;
   Map<String, Object?>? _firstRequest;
   late final cartPort = StagingCartPort(
@@ -160,6 +163,10 @@ final class _Staging extends OrderJourney {
   @override
   Future<void> execute(WidgetTester tester) async {
     this.tester = tester;
+    if (await file('fail').exists()) {
+      await _retryRevocations();
+      return;
+    }
     restart = await file('commit').exists();
     checkOrder(
       restart
@@ -200,6 +207,87 @@ final class _Staging extends OrderJourney {
         );
       }
     }
+  }
+
+  // Il recupero del logout non cambia il risultato dell'acquisto. Mantiene
+  // anche il draft e il primo errore per la riconciliazione indipendente.
+  @override
+  String get unexpectedSendMarker => _revocationNonce == null
+      ? super.unexpectedSendMarker
+      : 'revocation-extra-$_revocationNonce';
+
+  @override
+  Future<void> mark(String key, [Map<String, Object?> other = const {}]) async {
+    final nonce = _revocationNonce;
+    if (nonce != null) {
+      await super.mark('revocation-$key-$nonce', other);
+      return;
+    }
+    if (key == 'fail' && await file('fail').exists()) return;
+    await super.mark(key, other);
+  }
+
+  Future<void> _retryRevocations() async {
+    phase = 'revocation';
+    validateInput();
+    final request = file('retry-revocations');
+    final nonce = await request.readAsString();
+    checkOrder(
+      RegExp(r'^[a-f0-9]{32}$').hasMatch(nonce) &&
+          !await file('pass').exists() &&
+          !await file('used-$nonce').exists(),
+      'richiesta di revoca',
+    );
+    _revocationNonce = nonce;
+    await request.rename(file('used-$nonce').path);
+    checkOrder(
+      await SharedPreferencesAuthInstallationMarkerStore()
+          .isCurrentInstallMarked(),
+      'installazione originale',
+    );
+    final storage = SecureSupabaseAuthStorage.standardInstance;
+    await storage.initialize();
+    checkOrder(
+      storage.logoutRequested &&
+          !await storage.hasAccessToken() &&
+          await storage.getItem(
+                key: SecureSupabaseAuthStorage.sdkPkceStorageKey,
+              ) ==
+              null,
+      'logout in sospeso',
+    );
+    final pending = [
+      if (await storage.pendingLogoutSession() case final String value) value,
+      for (final item in await storage.pendingRemoteRevocations()) item.session,
+    ];
+    await SupabaseBootstrap.initialize(config);
+    checkOrder(client.auth.currentSession == null, 'sessione attiva');
+    await verifyRevocationOwners(
+      pending,
+      owners: {
+        data['owner'] as String,
+        if (scenario == 'cut' && await file('verified-b').exists())
+          data['ownerB'] as String,
+      },
+      verify: (token) async => (await client.auth.getUser(token)).user?.id,
+    );
+    validateInput();
+    await SupabaseAuthRepository(
+      authPort: PlatformSupabaseAuthPort(client),
+      secureStorage: storage,
+      redirectUri: config.authRedirectUri!,
+    ).retryPendingRemoteRevocations();
+    checkOrder(
+      client.auth.currentSession == null &&
+          !await storage.hasAccessToken() &&
+          await storage.pendingLogoutSession() == null &&
+          (await storage.pendingRemoteRevocations()).isEmpty &&
+          await storage.getItem(
+                key: SecureSupabaseAuthStorage.sdkPkceStorageKey,
+              ) ==
+              null,
+      'revoca ancora in sospeso',
+    );
   }
 
   void route(String location) => container.read(appRouterProvider).go(location);
@@ -267,6 +355,9 @@ final class _Staging extends OrderJourney {
         'identità server',
       );
       _verifiedOwner = owner;
+      if (scenario == 'cut' && owner == data['ownerB']) {
+        await mark('verified-b');
+      }
     }
 
     Future<void> ready() async {

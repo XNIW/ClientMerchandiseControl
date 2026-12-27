@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -119,9 +120,16 @@ def counts_sql(m, quote=None, consumed=False):
           and items_snapshot#>>'{{0,unitPriceClp}}'='{m['unitPrice']}')"""
         if consumed:
             scope += f" and exists(select from public.customer_orders where shop_id='{shop}' and quote_id='{quote}')"
+    relations = [table for table, _ in checks] + ['storefront_settings', 'storefront_fulfillment_slots']
+    tables = ','.join(f"'public.{table}'::regclass" for table in relations)
+    # Stessa connessione e stesso snapshot dei contatori. SELECT da solo
+    # non basta se una policy rende invisibili righe del negozio di prova.
     return f"""begin read only;
 set local statement_timeout='4s';
-select json_build_object('scope',({scope}),'counts',json_build_array({','.join(fields)}),
+select json_build_object('visible', current_user='supabase_read_only_user'
+ and session_user=current_user and (select bool_and(has_table_privilege(t,'SELECT')
+ and not row_security_active(t)) from unnest(array[{tables}]) as relations(t)),
+ 'scope',({scope}),'counts',json_build_array({','.join(fields)}),
  'order',(select id from public.customer_orders where shop_id='{shop}' and user_id='{m['owner']}'))
 from public.storefront_settings where shop_id='{shop}' and public_slug='{m['shop']}'
 and exists(select from public.storefront_settings where public_slug='{m['secondShop']}')
@@ -129,10 +137,8 @@ and exists(select from public.storefront_fulfillment_slots where shop_id='{shop}
 rollback;"""
 
 
-def command(args, step, *, payload=None, timeout=30, optional=False):
+def command(args, step, *, payload=None, timeout=30):
     result = sp.run(args, input=payload, capture_output=True, timeout=timeout)
-    if optional and result.returncode:
-        return b''
     require(result.returncode == 0, step)
     return result.stdout.strip()
 
@@ -164,11 +170,22 @@ def preflight(config, folder):
     gate = runpy.run_path(str(GATE))
     target_connection = gate['target_connection'](SERVICE, cfg, kind, meta)
     expected_target = gate['connection_target'](cfg, kind, meta)
+    revision = client_revision()
+    manifest_hash = hashlib.sha256(gate['MANIFEST'].read_bytes()).hexdigest()
     for mode in ('connection-only', 'live'):
         target = folder / (str(time.time_ns()) + '-' + mode + '.json')
+        started = dt.datetime.now(dt.timezone.utc)
         command(['python3', '-B', GATE, '--' + mode, '--app-config', config, '--receipt', target], mode, timeout=40)
-        receipt = json.loads(target.read_bytes())
+        finished = dt.datetime.now(dt.timezone.utc)
+        receipt = private(target)
+        first = dt.datetime.fromisoformat(receipt['started_at_utc'])
+        last = dt.datetime.fromisoformat(receipt['checked_at_utc'])
         require(receipt['project_ref'] == PROJECT and receipt['result'] == 'PASS'
+                and receipt['client_commit'] == revision and receipt['manifest_sha256'] == manifest_hash
+                and started <= first <= last <= finished and (last - first).total_seconds() <= 35
+                and receipt['scope'] == ('live_schema' if mode == 'live' else 'live_connection_identity')
+                and receipt['schema_version'] == 2 and receipt['errors'] == []
+                and not gate['connection_errors'](receipt)
                 and receipt['connection'] == expected_target and receipt['config_sha256'] == checksum
                 and receipt['environment'] == 'staging' and receipt['connection_result'] == 'PASS'
                 and (mode != 'live' or receipt['schema_result'] == 'PASS'), 'ricevuta ' + mode)
@@ -178,8 +195,9 @@ def preflight(config, folder):
 def observe(folder, m, connection, phase, expected, order=None, quote=None):
     raw = command(['psql', '-XAtqw', '-v', 'ON_ERROR_STOP=1', connection],
                   'lettura indipendente', payload=counts_sql(m, quote, order is not None).encode(), timeout=7)
-    verify(raw, 'negozio o fascia assente')
+    require(raw, 'negozio o fascia non visibili')
     result = json.loads(raw)
+    require(result.get('visible') is True, 'osservatore o visibilità RLS dei contatori')
     with (folder / (phase + '.json')).open('xb') as handle:
         handle.write(raw)
     verify(result['scope'] is True and result['counts'] == expected and result['order'] == order, 'conteggi ' + phase)
@@ -215,13 +233,21 @@ class Device:
         return Path(self.call('get_app_container', self.device, APP, 'data').decode()) / 'Library/Application Support'
 
     def read(self, name):
+        require(re.fullmatch('[a-z0-9][a-z0-9.-]*', name), 'nome')
         if self.ios:
             f = self.folder() / name
             return f.read_bytes() if f.is_file() else b''
-        return self.call('exec-out', 'run-as', APP, 'cat', 'files/' + name, optional=True)
+        # exec-out può restituire la diagnostica di cat su stdout con exit 0.
+        raw = self.call('shell', '-T', 'run-as', APP, 'sh', '-c',
+                        f"'cd files || exit 1; if [ -e {name} ]; then "
+                        f"printf present: && cat {name}; else printf missing; fi'")
+        if raw == b'missing':
+            return b''
+        require(raw.startswith(b'present:') and len(raw) > 8, 'lettura file di controllo')
+        return raw[8:]
 
     def write(self, name, data):
-        require(re.fullmatch('[a-z0-9.-]+', name), 'nome')
+        require(re.fullmatch('[a-z0-9][a-z0-9.-]*', name), 'nome')
         if self.ios:
             self.folder().mkdir(parents=True, exist_ok=True)
             with (self.folder() / name).open('xb') as f:
@@ -264,6 +290,19 @@ class Device:
             require(result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip(),
                     'assenza PID non dimostrata')
             self.owned()
+
+    def stop_failed(self, pid):
+        self.owned()
+        if self.ios:
+            result = sp.run(['ps', '-p', str(pid)], capture_output=True, timeout=5)
+        else:
+            result = sp.run(['adb', '-s', self.device, 'shell', 'pidof', APP],
+                            capture_output=True, timeout=5)
+        if result.returncode == 0:
+            self.stop(pid)
+        else:
+            require(result.returncode == 1 and not result.stderr.strip()
+                    and (self.ios or not result.stdout.strip()), 'controllo PID fallito')
 
     def cleanup(self):
         if self.exists():
@@ -343,6 +382,117 @@ def exercise(device, folder, m, connection):
     print('PASS UI e contatori. Verifica Admin e dismissione della fixture separate.')
 
 
+def retry_revocations(device, folder, m):
+    with (folder / 'revocation.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        _retry_revocations(device, folder, m)
+
+
+def _retry_revocations(device, folder, m):
+    device.owned()
+    prefix = m['namespace'] + '.'
+    original = device.read(prefix + 'fail')
+    require(original and not device.read(prefix + 'pass'), 'richiesto esito negativo originale')
+    previous = json.loads(original)['pid']
+    require(type(previous) is int and previous > 0, 'PID originale')
+    # Un nuovo tentativo è ammesso soltanto dopo un errore esplicito.
+    history = sorted(folder.glob('retry-*.json'))
+    if history:
+        last = private(history[-1])
+        require(last['status'] == 'fail', 'revoca già conclusa')
+        previous = last['pid']
+    pending = folder / 'revocation-pending.json'
+    launched = folder / 'revocation-process.json'
+    if pending.exists():
+        # Dopo un'interruzione si osserva soltanto il tentativo già iniziato.
+        nonce = private(pending)['nonce']
+        require(re.fullmatch('[0-9a-f]{32}', nonce) and launched.exists(),
+                'avvio incerto, preservare installazione')
+        process = private(launched)
+        require(process['nonce'] == nonce, 'processo non corrispondente')
+        pid = process['pid']
+    else:
+        require(not launched.exists() and not device.read(prefix + 'retry-revocations'),
+                'richiesta ancora in attesa')
+        device.stop_failed(previous)
+        nonce = uuid.uuid4().hex
+        require(not device.read(prefix + 'revocation-pass-' + nonce), 'risposta precedente')
+        with pending.open('x') as out:
+            os.fchmod(out.fileno(), 0o600)
+            json.dump({'nonce': nonce}, out)
+            out.flush()
+            os.fsync(out.fileno())
+        device.write(prefix + 'retry-revocations', nonce.encode())
+        pid = device.start()
+        with launched.open('x') as out:
+            os.fchmod(out.fileno(), 0o600)
+            json.dump({'nonce': nonce, 'pid': pid}, out)
+    require(type(pid) is int and pid > 0 and pid != previous, 'nuovo processo richiesto')
+    end = time.monotonic() + 180
+    while time.monotonic() < end:
+        for state in ('fail', 'pass'):
+            raw = device.read(prefix + 'revocation-' + state + '-' + nonce)
+            if not raw:
+                continue
+            other = 'fail' if state == 'pass' else 'pass'
+            require(json.loads(raw)['pid'] == pid and not device.read(prefix + 'revocation-' + other + '-' + nonce)
+                    and device.read(prefix + 'fail') == original
+                    and not device.read(prefix + 'pass'), 'esito revoca non valido')
+            with (folder / f'retry-{time.time_ns()}.json').open('x') as out:
+                os.fchmod(out.fileno(), 0o600)
+                json.dump({'status': state, 'pid': pid, 'nonce': nonce}, out)
+            launched.unlink()
+            pending.unlink()
+            require(state == 'pass', 'revoca ancora in sospeso')
+            print('PASS coda locale svuotata. Viaggio FAIL, verifica server e journal separati.')
+            return
+        time.sleep(0.25)
+    raise RuntimeError('esito revoca incerto, preservare installazione')
+
+
+def client_revision():
+    revision = command(['git', 'rev-parse', 'HEAD'], 'revisione Client').decode()
+    require(re.fullmatch('[a-f0-9]{40}', revision), 'revisione Client')
+    return revision
+
+
+def bind_inputs(action, folder, contents, config):
+    binding = {
+        'manifest': hashlib.sha256(contents).hexdigest(),
+        'config': hashlib.sha256(config.read_bytes()).hexdigest(),
+        'client': client_revision(),
+    }
+    path = folder / 'inputs.json'
+    if action == 'prepare':
+        require(not any((folder / f'{name}.json').exists()
+                        for name in ('baseline', 'start', 'journey', 'bundle')), 'directory già usata')
+        # Se la lettura readonly è fallita prima della baseline, riprendere
+        # soltanto gli stessi input. L'apertura esclusiva preserva il primo.
+        if not path.exists():
+            with path.open('x') as out:
+                os.fchmod(out.fileno(), 0o600)
+                json.dump(binding, out)
+    require(private(path) == binding, 'manifest, configurazione o revisione cambiati')
+    return binding
+
+
+def bundle_digest(artifact):
+    path = Path(artifact)
+    digest = hashlib.sha256()
+    files = sorted(path.rglob('*')) if path.is_dir() else [path]
+    require(files and not path.is_symlink(), 'bundle TEST')
+    for file in files:
+        require(not file.is_symlink(), 'collegamento nel bundle TEST')
+        if file.is_dir():
+            continue
+        digest.update(file.relative_to(path.parent).as_posix().encode() + b'\0')
+        digest.update(file.stat().st_size.to_bytes(8, 'big'))
+        with file.open('rb') as source:
+            for block in iter(lambda: source.read(1024 * 1024), b''):
+                digest.update(block)
+    return digest.hexdigest()
+
+
 def verify_receipts(folder, m):
     journey = private(folder / 'journey.json')
     order = journey['order']
@@ -354,13 +504,14 @@ def verify_receipts(folder, m):
         verify(restart['first'] != restart['second'] and 0 < restart['upperBoundMs'] < 10000, 'processi')
     for phase, counts in expected.items():
         verify(private(folder / (phase + '.json')) == {
-            'scope': True, 'counts': counts, 'order': order if counts == ACCEPTED else None}, 'ricevuta ' + phase)
+            'visible': True, 'scope': True, 'counts': counts,
+            'order': order if counts == ACCEPTED else None}, 'ricevuta ' + phase)
     return journey
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['prepare', 'run', 'verify', 'cleanup'])
+    parser.add_argument('action', choices=['prepare', 'run', 'verify', 'retry-revocations', 'cleanup'])
     parser.add_argument('--config', type=Path, default=Path('config/app_config.task054-auth.local.json'))
     parser.add_argument('--manifest', type=Path, required=True)
     args = parser.parse_args()
@@ -373,7 +524,7 @@ def main():
     contents = json.dumps(m, separators=(',', ':'), ensure_ascii=False).encode()
     ios = m['namespace'].endswith('-ios')
     device = None
-    if args.action in ('run', 'cleanup'):
+    if args.action in ('run', 'retry-revocations', 'cleanup'):
         device = Device(ios, os.environ.get('CMC_SIM_ID' if ios else 'CMC_ANDROID_SERIAL', ''), contents)
     if args.action == 'cleanup':
         device.cleanup()
@@ -385,16 +536,28 @@ def main():
 
 def run(action, config, folder, m, ios, contents, device):
     check_case(m, private(config)['STOREFRONT_SHOP_SLUG'])
+    if action != 'prepare':
+        bind_inputs(action, folder, contents, config)
+    if action == 'retry-revocations':
+        require(private(folder / 'bundle.json')['inputs'] == private(folder / 'inputs.json'),
+                'installazione non attestata')
+        retry_revocations(device, folder, m)
+        return
     fingerprint, connection = preflight(config, folder)
+    binding = bind_inputs(action, folder, contents, config)
     if action == 'verify':
+        bundle = private(folder / 'bundle.json')
+        require(bundle['inputs'] == binding and re.fullmatch('[a-f0-9]{64}', bundle['sha256']), 'bundle TEST')
         journey = verify_receipts(folder, m)
         observe(folder, m, connection, 'verify-' + str(time.time_ns()), ACCEPTED, journey['order'], journey['quote'])
         return
     if action == 'prepare':
         observe(folder, m, connection, 'baseline', BASELINE)
         return
-    require(private(folder / 'baseline.json') == {'scope': True, 'counts': BASELINE, 'order': None}, 'baseline')
-    require(not (folder / 'start.json').exists(), 'run già avviata')
+    require(private(folder / 'baseline.json') == {
+        'visible': True, 'scope': True, 'counts': BASELINE, 'order': None}, 'baseline')
+    require(not (folder / 'start.json').exists() and not (folder / 'bundle.json').exists(),
+            'run già avviata')
     target = ['ios', '--simulator'] if ios else ['apk']
     command(['flutter', 'build', *target, '--debug', '--no-pub', '-t',
              'integration_test/customer_order_staging_test.dart',
@@ -403,8 +566,14 @@ def run(action, config, folder, m, ios, contents, device):
              '--dart-define=TEST_CONFIG_SHA256=' + fingerprint,
              '--dart-define=TASK054_CASE_SHA256=' + hashlib.sha256(contents).hexdigest()],
             'build TEST', timeout=1200)
+    bind_inputs(action, folder, contents, config)
+    artifact = 'build/ios/iphonesimulator/Runner.app' if ios else 'build/app/outputs/flutter-apk/app-debug.apk'
+    digest = bundle_digest(artifact)
     observe(folder, m, connection, 'start', BASELINE)
-    device.install('build/ios/iphonesimulator/Runner.app' if ios else 'build/app/outputs/flutter-apk/app-debug.apk')
+    with (folder / 'bundle.json').open('x') as out:
+        json.dump({'inputs': binding, 'sha256': digest}, out)
+    device.install(artifact)
+    require(bundle_digest(artifact) == digest, 'bundle cambiato durante installazione')
     exercise(device, folder, m, connection)
 
 

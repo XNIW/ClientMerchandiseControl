@@ -47,6 +47,82 @@ void main() {
   });
 
   test(
+    'la ricerca evita il sort temporaneo prima di paginare per nome e ID',
+    () async {
+      final db = StorefrontCacheDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final plan = await db
+          .customSelect(
+            'EXPLAIN QUERY PLAN SELECT * FROM cached_storefront_products '
+            "WHERE shop_slug = 'storefront-test' AND normalized_search_text LIKE '%cafe%' "
+            'ORDER BY name, publication_id LIMIT 25 OFFSET 24',
+          )
+          .get();
+      final details = plan.map((row) => row.read<String>('detail')).join(' ');
+      expect(details, isNot(contains('TEMP B-TREE')));
+      expect(details, contains('storefront_cache_product_search_idx'));
+    },
+  );
+
+  for (final background in [false, true]) {
+    for (final full in [false, true]) {
+      test(
+        'riapertura v5 senza indice preserva carrello e journal, pieno=$full, isolate=$background',
+        () async {
+          final file = File(databasePath);
+          final old = StorefrontCacheDatabase(NativeDatabase(file));
+          await old.customStatement(
+            'DROP INDEX IF EXISTS storefront_cache_product_search_idx',
+          );
+          await old.customStatement(
+            "INSERT INTO guest_merge_journal VALUES ('scope', 'pending', 3, '[]')",
+          );
+          await old.customStatement(
+            'INSERT INTO storefront_guest_cart_items (shop_slug, publication_id, quantity, '
+            'public_name, price_clp, availability, updated_at) VALUES '
+            "('storefront-test','50000000-0000-4000-8000-000000000001',2,"
+            "'Café',1990,'available',1)",
+          );
+          await old.customStatement('VACUUM');
+          await old.close();
+          prepareStorefrontCacheFile(databasePath);
+          final db = StorefrontCacheDatabase(
+            (background
+                ? NativeDatabase.createInBackground
+                : NativeDatabase.new)(
+              file,
+              setup: (raw) {
+                if (full) {
+                  final pages = raw
+                      .select('PRAGMA page_count')
+                      .single
+                      .values
+                      .single;
+                  raw.execute('PRAGMA max_page_count = $pages');
+                }
+              },
+            ),
+          );
+          addTearDown(db.close);
+          final saved = await db
+              .customSelect(
+                'SELECT quantity, request_key FROM storefront_guest_cart_items CROSS JOIN guest_merge_journal',
+              )
+              .getSingle();
+          expect(saved.read<int>('quantity'), 2);
+          expect(saved.read<String>('request_key'), 'pending');
+          final index = await db
+              .customSelect(
+                "SELECT name FROM sqlite_master WHERE name='storefront_cache_product_search_idx'",
+              )
+              .get();
+          expect(index, hasLength(full ? 0 : 1));
+        },
+      );
+    }
+  }
+
+  test(
     'migrazione v1 a v5 aggiunge favorite, cart e refresh senza perdere cache',
     () async {
       final legacy = StorefrontCacheDatabase(

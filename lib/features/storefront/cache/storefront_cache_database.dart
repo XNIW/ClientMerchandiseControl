@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:drift/drift.dart';
+import 'package:drift/remote.dart' show DriftRemoteException;
 import 'package:drift_flutter/drift_flutter.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -237,6 +238,24 @@ class StorefrontCacheDatabase extends _$StorefrontCacheDatabase {
     },
     beforeOpen: (_) async {
       await customStatement('PRAGMA foreign_keys = ON');
+      // Indice opzionale anche per installazioni v5 già esistenti. Non
+      // cambiare user_version per un indice compatibile con i vecchi client:
+      // al ritorno a v5 ricostruirebbero anche carrello e journal.
+      try {
+        await customStatement(
+          'CREATE INDEX IF NOT EXISTS storefront_cache_product_search_idx '
+          'ON cached_storefront_products '
+          '(shop_slug, name, publication_id, normalized_search_text)',
+        );
+      } on Object catch (error) {
+        // Al limite di spazio SQLite annulla la CREATE. Lascia accessibili
+        // i dati e usa il piano di ricerca precedente fino alla riapertura.
+        final cause = error is DriftRemoteException ? error.remoteCause : error;
+        if (cause is! SqliteException ||
+            cause.resultCode != SqlError.SQLITE_FULL) {
+          rethrow;
+        }
+      }
     },
   );
 

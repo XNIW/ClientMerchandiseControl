@@ -1415,6 +1415,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Capacity is checked again when checkout is validated.';
 
   @override
+  String get checkoutRefreshSlots => 'Refresh time slots';
+
+  @override
   String get checkoutNoSlots =>
       'No time slots are available for this selection.';
 

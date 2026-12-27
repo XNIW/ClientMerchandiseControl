@@ -1433,6 +1433,9 @@ class AppLocalizationsIt extends AppLocalizations {
       'La capacità viene verificata di nuovo durante la validazione del checkout.';
 
   @override
+  String get checkoutRefreshSlots => 'Aggiorna fasce orarie';
+
+  @override
   String get checkoutNoSlots =>
       'Non ci sono più fasce disponibili per questa selezione.';
 

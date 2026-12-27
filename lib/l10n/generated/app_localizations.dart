@@ -2533,6 +2533,12 @@ abstract class AppLocalizations {
   /// **'La capacidad se confirma nuevamente al validar el checkout.'**
   String get checkoutSlotMessage;
 
+  /// No description provided for @checkoutRefreshSlots.
+  ///
+  /// In es, this message translates to:
+  /// **'Actualizar horarios'**
+  String get checkoutRefreshSlots;
+
   /// No description provided for @checkoutNoSlots.
   ///
   /// In es, this message translates to:

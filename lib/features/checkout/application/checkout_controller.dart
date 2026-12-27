@@ -404,6 +404,29 @@ final class CheckoutController extends Notifier<CheckoutState> {
   bool get _hasPendingOrder =>
       state.pendingOperation?.kind == CheckoutPendingOperationKind.order;
 
+  /// La disponibilità può cambiare senza che il cliente cambi destinazione.
+  /// Rilegge le opzioni e il draft, senza ripetere una mutazione pendente.
+  Future<void> refreshSlots() {
+    final cart = state.cart;
+    if (cart == null ||
+        state.step != CheckoutStep.slot ||
+        state.selectableSlots.isNotEmpty ||
+        state.isBusy ||
+        state.hasPendingRetry ||
+        state.hasOrder) {
+      return Future<void>.value();
+    }
+    return _serialize(
+      () => _load(
+        ++_generation,
+        cart: cart,
+        addresses: state.addresses,
+        deliveryContext: state.deliveryContext,
+        restoreNotice: false,
+      ),
+    );
+  }
+
   Future<void> selectMode(CheckoutFulfillmentMode mode) async {
     final options = state.options;
     if (state.isBusy || options == null || !options.isEnabled(mode)) return;

@@ -729,6 +729,7 @@
   "checkoutPickupPointMessage": "Elige una sede pública disponible para esta modalidad.",
   "checkoutSlotTitle": "Horario disponible",
   "checkoutSlotMessage": "La capacidad se confirma nuevamente al validar el checkout.",
+  "checkoutRefreshSlots": "Actualizar horarios",
   "checkoutNoSlots": "Ya no hay horarios disponibles para esta selección.",
   "checkoutReviewTitle": "Revisa tu selección",
   "checkoutReviewMessage": "Este total todavía es estimado. La tienda volverá a leer el carrito, las promociones y la disponibilidad.",

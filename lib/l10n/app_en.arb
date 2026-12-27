@@ -415,6 +415,7 @@
   "checkoutPickupPointMessage": "Choose a public location available for this method.",
   "checkoutSlotTitle": "Available time slot",
   "checkoutSlotMessage": "Capacity is checked again when checkout is validated.",
+  "checkoutRefreshSlots": "Refresh time slots",
   "checkoutNoSlots": "No time slots are available for this selection.",
   "checkoutReviewTitle": "Review your selection",
   "checkoutReviewMessage": "This total is still an estimate. The store will reread the cart, promotions, and availability.",

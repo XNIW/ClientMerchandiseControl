@@ -1434,6 +1434,9 @@ class AppLocalizationsEs extends AppLocalizations {
       'La capacidad se confirma nuevamente al validar el checkout.';
 
   @override
+  String get checkoutRefreshSlots => 'Actualizar horarios';
+
+  @override
   String get checkoutNoSlots =>
       'Ya no hay horarios disponibles para esta selección.';
 

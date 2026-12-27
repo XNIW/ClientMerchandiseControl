@@ -493,6 +493,8 @@ class _SlotStep extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final slots = state.selectableSlots;
+    final canRefresh =
+        !state.isBusy && !state.hasPendingRetry && !state.hasOrder;
     return _StepSection(
       title: l10n.checkoutSlotTitle,
       message: l10n.checkoutSlotMessage,
@@ -500,6 +502,10 @@ class _SlotStep extends ConsumerWidget {
           ? StorefrontStatusBanner(
               message: l10n.checkoutNoSlots,
               icon: Icons.event_busy_outlined,
+              actionLabel: canRefresh ? l10n.checkoutRefreshSlots : null,
+              onAction: canRefresh
+                  ? ref.read(checkoutControllerProvider.notifier).refreshSlots
+                  : null,
             )
           : RadioGroup<String>(
               groupValue: state.selection.slotId,

@@ -129,6 +129,51 @@ void main() {
     );
   }
 
+  testWidgets('fasce esaurite, aggiorna sul posto senza inviare il carrello', (
+    tester,
+  ) async {
+    final repository = FakeCheckoutRepository();
+    await tester.pumpWidget(
+      buildApp(repository: repository, textScaler: const TextScaler.linear(2)),
+    );
+    await tester.pumpAndSettle();
+    for (final key in [
+      'checkout-mode-reservation',
+      'checkout-next-mode',
+      'checkout-pickup-$checkoutTestPoint',
+      'checkout-next-destination',
+    ]) {
+      final target = find.byKey(ValueKey(key));
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    expect(
+      find.text('Ya no hay horarios disponibles para esta selección.'),
+      findsOneWidget,
+    );
+    final refresh = find.text('Actualizar horarios');
+    expect(refresh, findsOneWidget);
+    await tester.ensureVisible(refresh);
+    await tester.pumpAndSettle();
+    repository.options = checkoutTestOptions(withReservationSlot: true);
+    final initial = repository.loadOptionsCalls;
+    await tester.tap(refresh);
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(repository.loadOptionsCalls, initial + 1);
+    expect(
+      find.byKey(
+        const ValueKey('checkout-slot-53000000-0000-4000-8000-000000000033'),
+      ),
+      findsOneWidget,
+    );
+    expect(repository.createRequests, isEmpty);
+    expect(repository.orderRequests, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('la prenotazione non eredita il costo della consegna', (
     tester,
   ) async {

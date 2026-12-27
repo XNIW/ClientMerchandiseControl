@@ -415,6 +415,7 @@
   "checkoutPickupPointMessage": "Scegli una sede pubblica disponibile per questa modalità.",
   "checkoutSlotTitle": "Fascia oraria disponibile",
   "checkoutSlotMessage": "La capacità viene verificata di nuovo durante la validazione del checkout.",
+  "checkoutRefreshSlots": "Aggiorna fasce orarie",
   "checkoutNoSlots": "Non ci sono più fasce disponibili per questa selezione.",
   "checkoutReviewTitle": "Controlla la selezione",
   "checkoutReviewMessage": "Questo totale è ancora stimato. Il negozio rileggerà carrello, promozioni e disponibilità.",

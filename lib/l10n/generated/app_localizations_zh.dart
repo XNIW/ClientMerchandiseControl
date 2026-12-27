@@ -1434,6 +1434,9 @@ class AppLocalizationsZh extends AppLocalizations {
       'La capacidad se confirma nuevamente al validar el checkout.';
 
   @override
+  String get checkoutRefreshSlots => 'Actualizar horarios';
+
+  @override
   String get checkoutNoSlots =>
       'Ya no hay horarios disponibles para esta selección.';
 
@@ -3702,6 +3705,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get checkoutSlotMessage => '验证结账时将再次确认容量。';
+
+  @override
+  String get checkoutRefreshSlots => '刷新可用时段';
 
   @override
   String get checkoutNoSlots => '此选择已无可用时段。';

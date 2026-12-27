@@ -51,7 +51,24 @@ void main() {
 
     final homeContext = tester.element(find.byType(HomeScreen));
     final l10n = AppLocalizations.of(homeContext);
-    expect(find.text(l10n.homeSelectedStore), findsOneWidget);
+    final contextCard = find.byKey(const ValueKey('home-store-context'));
+    for (final text in [
+      l10n.homeDeliveryDestination,
+      l10n.homeStoreContextFallback,
+    ]) {
+      expect(
+        find.descendant(of: contextCard, matching: find.text(text)),
+        findsOneWidget,
+      );
+    }
+    _expectMinimumTouchTarget(tester, contextCard, 'home-store-context');
+    expect(
+      tester
+          .getSemantics(contextCard)
+          .getSemanticsData()
+          .hasAction(ui.SemanticsAction.tap),
+      isTrue,
+    );
     expect(find.text(l10n.homeCategoriesTitle), findsOneWidget);
     expect(find.text(l10n.homeOffersTitle), findsOneWidget);
     expect(find.text(l10n.homeFeaturedTitle), findsOneWidget);
@@ -74,6 +91,8 @@ void main() {
     expect(tester.element(homeFinder), same(homeElement));
 
     final homeCatalogAction = find.byKey(const ValueKey('home-categories'));
+    await tester.drag(homeCatalogAction, const Offset(0, -160));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(homeCatalogAction);
     await tester.pumpAndSettle();
     final homeScrollState = Scrollable.of(tester.element(homeCatalogAction));

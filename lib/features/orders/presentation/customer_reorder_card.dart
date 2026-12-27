@@ -261,19 +261,41 @@ final class _CustomerReorderSheetState
                   const SizedBox(height: AppSpacing.md),
                   if (result == null)
                     ...displayed.items.map(
-                      (item) => ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(item.name),
-                        subtitle: Text(
-                          item.availability ==
-                                  CustomerReorderAvailability.unavailable
-                              ? l10n.ordersReorderUnavailable
-                              : '${l10n.ordersReorderCurrentPrice}: '
-                                    '${formatter.format(item.currentPriceClp)}\n'
-                                    '${l10n.ordersReorderHistoricalPrice}: '
-                                    '${formatter.format(item.historicalPriceClp)}',
+                      (item) => Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: AppSpacing.sm,
                         ),
-                        trailing: Text('×${item.allowedQuantity}'),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Wrap(
+                              spacing: AppSpacing.sm,
+                              children: [
+                                Text(
+                                  item.name,
+                                  style: Theme.of(
+                                    context,
+                                  ).textTheme.titleMedium,
+                                ),
+                                if (item.allowedQuantity > 0)
+                                  Text('×${item.allowedQuantity}'),
+                              ],
+                            ),
+                            if (item.availability ==
+                                CustomerReorderAvailability.unavailable)
+                              Text(l10n.ordersReorderUnavailable)
+                            else ...[
+                              Text(
+                                '${l10n.ordersReorderCurrentPrice}: '
+                                '${formatter.format(item.currentPriceClp)}',
+                              ),
+                              Text(
+                                '${l10n.ordersReorderHistoricalPrice}: '
+                                '${formatter.format(item.historicalPriceClp)}',
+                              ),
+                            ],
+                          ],
+                        ),
                       ),
                     )
                   else ...[
@@ -348,6 +370,9 @@ final class _ReorderResultGroup extends StatelessWidget {
             (line) => ListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(line.name),
+              subtitle: line.currentPriceClp == null
+                  ? null
+                  : Text(ClpCurrencyFormatter().format(line.currentPriceClp)),
               trailing: line.quantity == null
                   ? null
                   : Text('×${line.quantity}'),

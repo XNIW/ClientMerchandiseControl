@@ -26,10 +26,11 @@ void main() {
       );
       await _openPreview(tester);
       if (!withdrawn) {
-        tester.view.devicePixelRatio = 1;
-        tester.view.physicalSize = const Size(320, 568);
+        // Conservare la densità reale, altrimenti anche gli inset fisici
+        // dell'isola e dell'indicatore Home diventano pixel logici.
+        tester.view.physicalSize =
+            const Size(320, 568) * tester.view.devicePixelRatio;
         tester.platformDispatcher.textScaleFactorTestValue = 2;
-        addTearDown(tester.view.resetDevicePixelRatio);
         addTearDown(tester.view.resetPhysicalSize);
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         await _paint(tester);
@@ -49,14 +50,23 @@ void main() {
           isNull,
         );
       } else {
+        expect(
+          MediaQuery.sizeOf(tester.element(find.byKey(apply))),
+          const Size(320, 568),
+        );
         final newPrice = find.textContaining('2.490');
         await tester.ensureVisible(newPrice);
         await _paint(tester);
         expect(newPrice.hitTestable(), findsOneWidget);
+        final historical = find.textContaining('Precio del pedido');
+        await tester.ensureVisible(historical);
+        await _paint(tester);
+        expect(historical.hitTestable(), findsOneWidget);
         expect(find.byKey(apply).hitTestable(), findsOneWidget);
         await tester.tap(find.byKey(apply));
         await _paint(tester);
         expect(repository.applyCalls, 1);
+        expect(find.textContaining('2.490'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('customer-order-reorder-open-cart')),
           findsOneWidget,
@@ -202,17 +212,17 @@ Future<void> _openPreview(WidgetTester tester) async {
   await _paint(tester);
 }
 
-CustomerReorderResult _result() => CustomerReorderResult(
+CustomerReorderResult _result({int price = 1200}) => CustomerReorderResult(
   orderId: orderTestOrder,
   cartId: '86000000-0000-4000-8000-000000000001',
   cartVersion: 2,
-  added: const [
+  added: [
     CustomerReorderAppliedLine(
       orderItemId: '85000000-0000-4000-8000-000000000001',
       publicationId: orderTestPublication,
       name: _privatePreview,
       quantity: 1,
-      currentPriceClp: 1200,
+      currentPriceClp: price,
       reason: null,
     ),
   ],
@@ -290,7 +300,7 @@ final class _ReorderRepository implements CustomerOrderRepository {
     required String idempotencyKey,
   }) async {
     applyCalls++;
-    return deferApply ? pendingApply.future : _result();
+    return deferApply ? pendingApply.future : _result(price: price!);
   }
 }
 

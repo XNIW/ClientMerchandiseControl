@@ -975,11 +975,13 @@ typedef _SearchCall = ({
 final class _CatalogRepository implements StorefrontRepository {
   _CatalogRepository({
     this.latency = Duration.zero,
+    this.datasetSize,
     this.paginated = false,
     this.failSecondPageOnce = false,
     this.withImage = false,
   });
 
+  final int? datasetSize;
   final bool paginated;
   final Duration latency;
   final bool failSecondPageOnce;
@@ -1028,6 +1030,18 @@ final class _CatalogRepository implements StorefrontRepository {
       throw const StorefrontFailure(
         StorefrontFailureKind.timeout,
         code: 'test_timeout',
+      );
+    }
+    if (datasetSize case final size?) {
+      final start = cursor == null
+          ? 0
+          : int.parse(cursor.substring(_cursor.length));
+      final end = (start + limit).clamp(0, size);
+      return StorefrontCatalogPage(
+        catalogVersion: 7,
+        items: [for (var n = start + 1; n <= end; n++) _product(n)],
+        nextCursor: end < size ? '$_cursor$end' : null,
+        sort: sort,
       );
     }
     final items = switch ((categorySlug, cursor, paginated)) {
@@ -1096,6 +1110,77 @@ final class _CatalogRepository implements StorefrontRepository {
 /// Il tempo nativo include scheduling e rendering, con la stessa latenza e lo
 /// stesso dataset dei test a orologio controllato. I tempi non sono soglie.
 void registerNativeCatalogJourney() {
+  for (var pass = 1; pass <= 3; pass++) {
+    testWidgets('R23 catalogo 2400 prodotti, cinque pagine e ritorno • $pass', (
+      tester,
+    ) async {
+      final repository = _CatalogRepository(
+        datasetSize: 2400,
+        latency: const Duration(milliseconds: 600),
+      );
+      await tester.pumpWidget(_storefrontApp(repository));
+      await tester.pumpAndSettle();
+      final clock = Stopwatch()..start();
+      await tester.tap(find.byKey(const ValueKey('home-search')));
+      Future<void> wait(bool Function() done) async {
+        final deadline = tester.binding.clock.fromNowBy(
+          const Duration(seconds: 10),
+        );
+        while (!done() && tester.binding.clock.now().isBefore(deadline)) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(done(), isTrue);
+      }
+
+      await wait(() => find.text('Producto 1').evaluate().isNotEmpty);
+      final first = clock.elapsedMilliseconds;
+      await tester.pumpAndSettle();
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(CatalogScreen)),
+        listen: false,
+      );
+      final scroll = find.byKey(const PageStorageKey<String>('catalog-scroll'));
+      for (var page = 2; page <= 5; page++) {
+        expect(repository.catalogCalls, hasLength(page - 1));
+        await tester.drag(scroll, const Offset(0, -16000));
+        await wait(
+          () =>
+              container.read(catalogControllerProvider).items.length ==
+              page * 24,
+        );
+        await tester.pumpAndSettle();
+      }
+      final card = find.byKey(ValueKey('open-product-${_product(97).id}'));
+      await tester.ensureVisible(card);
+      await tester.pumpAndSettle();
+      double offset() =>
+          tester.widget<CustomScrollView>(scroll).controller!.offset;
+      final before = offset();
+      expect(before, greaterThan(0));
+      await tester.tap(card.hitTestable());
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(ValueKey('add-to-cart-${_product(97).id}')),
+        findsOneWidget,
+      );
+      await tester.tap(find.byType(BackButton));
+      await tester.pumpAndSettle();
+      final delta = offset() - before;
+      expect(delta, closeTo(0, 0.1));
+      expect(repository.catalogCalls.map((call) => call.cursor), [
+        null,
+        for (var i = 1; i <= 4; i++) '$_cursor${24 * i}',
+      ]);
+      expect(
+        repository.catalogCalls.map((call) => call.limit),
+        everyElement(24),
+      );
+      debugPrint(
+        'CATALOG_VOLUME pass=$pass first_ms=$first rows=120/2400 pages=${repository.catalogCalls.length} scroll_delta=$delta',
+      );
+    });
+  }
+
   testWidgets(
     'catalogo nativo con rete lenta, ritorno e invio durante la ricerca',
     (tester) async {

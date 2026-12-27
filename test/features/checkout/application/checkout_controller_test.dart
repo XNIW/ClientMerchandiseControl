@@ -791,6 +791,16 @@ void main() {
         onCartRefresh: () async => cartRefreshes++,
       );
       addTearDown(restored.dispose);
+      await _waitFor(
+        restored,
+        (state) => state.pendingOperation != null && !state.isBusy,
+      );
+      expect(
+        replay.orderRequests,
+        isEmpty,
+        reason: 'Aprire il checkout non autorizza un ordine',
+      );
+      await restored.read(checkoutControllerProvider.notifier).retry();
       if (incompleteCart) {
         final retryable = await _waitFor(
           restored,
@@ -847,6 +857,7 @@ void main() {
       }
       expect(replay.createRequests, isEmpty);
       expect(replay.readCalls, 0);
+      expect(replay.readOrderIds, [checkoutTestOrder]);
       expect(store.draft?.orderId, checkoutTestOrder);
       expect(store.draft?.pendingOperation, isNull);
       expect(cartRefreshes, 1);
@@ -914,6 +925,8 @@ void main() {
             .read(checkoutControllerProvider.notifier)
             .retry()
             .timeout(const Duration(seconds: 1));
+        expect(repository.orderRequests, isEmpty);
+        await container.read(checkoutControllerProvider.notifier).retry();
         expect(
           container.read(checkoutControllerProvider).order?.id,
           checkoutTestOrder,
@@ -1131,6 +1144,10 @@ void main() {
       expect(recovery.pendingOperation?.idempotencyKey, checkoutTestKey);
       expect(store.draft?.pendingOperation?.idempotencyKey, checkoutTestKey);
       expect(repository.readCalls, 0);
+      expect(repository.orderRequests, isEmpty);
+      await container.read(checkoutControllerProvider.notifier).retry();
+      expect(repository.orderRequests, hasLength(1));
+      expect(store.draft!.pendingOperation?.idempotencyKey, checkoutTestKey);
       await container.read(checkoutControllerProvider.notifier).retry();
       expect(
         container.read(checkoutControllerProvider).order?.id,
@@ -1145,6 +1162,69 @@ void main() {
     },
   );
 
+  test(
+    'replay confermato storico, riapertura offline e annullamento autorevole',
+    () async {
+      final store = MemoryCheckoutDraftStore()
+        ..draft = CheckoutLocalDraft(
+          ownerSubjectId: checkoutTestOwner,
+          shopSlug: 'storefront-test',
+          step: CheckoutStep.confirmation,
+          selection: const CheckoutSelection(
+            mode: CheckoutFulfillmentMode.pickup,
+            pickupPointId: checkoutTestPoint,
+            slotId: checkoutTestPickupSlot,
+            paymentMethod: CheckoutPaymentMethod.payAtPickup,
+          ),
+          quoteId: checkoutTestQuote,
+          pendingOperation: const CheckoutPendingOperation(
+            kind: CheckoutPendingOperationKind.order,
+            idempotencyKey: checkoutTestKey,
+            cartVersion: 7,
+            quoteId: checkoutTestQuote,
+            expectedQuoteVersion: 2,
+            paymentMethod: CheckoutPaymentMethod.payAtPickup,
+          ),
+          updatedAt: checkoutTestNow,
+        );
+      final repo = FakeCheckoutRepository()
+        ..orderOutcomes.add(
+          checkoutTestOrderResponse(
+            order: checkoutTestOrderSnapshot(idempotent: true),
+            idempotent: true,
+          ),
+        )
+        ..readOrderOutcome = const CheckoutRepositoryException(
+          CheckoutFailureKind.offline,
+        );
+      final c = _container(
+        repository: repo,
+        store: store,
+        cart: _emptyAccountCart(),
+      );
+      addTearDown(c.dispose);
+      await _waitFor(
+        c,
+        (state) => state.pendingOperation != null && !state.isBusy,
+      );
+      expect(repo.orderRequests, isEmpty);
+      await c.read(checkoutControllerProvider.notifier).retry();
+      expect(repo.readOrderIds, [checkoutTestOrder]);
+      expect(c.read(checkoutControllerProvider).order, isNull);
+      expect(store.draft!.orderId, checkoutTestOrder);
+      expect(store.draft!.pendingOperation, isNull);
+      repo.readOrderOutcome = checkoutTestOrderResponse(
+        order: checkoutTestOrderSnapshot(status: CheckoutOrderStatus.cancelled),
+      );
+      await c.read(checkoutControllerProvider.notifier).retry();
+      expect(
+        c.read(checkoutControllerProvider).order?.status,
+        CheckoutOrderStatus.cancelled,
+      );
+      expect(repo.orderRequests, hasLength(1));
+      expect(repo.readOrderIds, [checkoutTestOrder, checkoutTestOrder]);
+    },
+  );
   for (final receiptCart in <CustomerCartSnapshot?>[
     _emptyAccountCart(),
     _unavailableAccountCart(),

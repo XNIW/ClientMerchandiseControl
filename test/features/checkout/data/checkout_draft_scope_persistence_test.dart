@@ -243,9 +243,9 @@ void main() {
       preferences.values[SharedPreferencesCheckoutDraftStore.storageKey] =
           corrupt;
 
-      expect(
-        await store.read(ownerSubjectId: _ownerA, shopSlug: 'storefront-test'),
-        isNull,
+      await expectLater(
+        store.read(ownerSubjectId: _ownerA, shopSlug: 'storefront-test'),
+        throwsFormatException,
       );
       await expectLater(
         store.save(_pendingOrder(owner: _ownerB)),
@@ -267,9 +267,9 @@ void main() {
       final invalid = jsonEncode({'version': 5, 'drafts': entries});
       preferences.values[SharedPreferencesCheckoutDraftStore.storageKey] =
           invalid;
-      expect(
-        await store.read(ownerSubjectId: _ownerA, shopSlug: 'storefront-test'),
-        isNull,
+      await expectLater(
+        store.read(ownerSubjectId: _ownerA, shopSlug: 'storefront-test'),
+        throwsFormatException,
       );
       await expectLater(store.save(_pendingOrder()), throwsFormatException);
       expect(preferences.values.values.single, invalid);

@@ -155,6 +155,9 @@ class _CheckoutFailureView extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
+    final conflict =
+        state.failureKind == CheckoutFailureKind.conflict &&
+        state.pendingOperation?.kind == CheckoutPendingOperationKind.order;
     final canRetry =
         const {
           CheckoutFailureKind.offline,
@@ -172,11 +175,15 @@ class _CheckoutFailureView extends ConsumerWidget {
           l10n,
           state.failureKind ?? CheckoutFailureKind.unexpected,
         ),
-        actionLabel: canRetry
+        actionLabel: conflict
+            ? l10n.ordersTitle
+            : canRetry
             ? l10n.checkoutRetryAction
             : l10n.cartExploreCatalog,
         actionKey: const ValueKey('checkout-failure-action'),
-        onAction: canRetry
+        onAction: conflict
+            ? () => context.go(AppRoutes.ordersLocation)
+            : canRetry
             ? ref.read(checkoutControllerProvider.notifier).retry
             : () => context.go(AppRoutes.catalogLocation),
       ),
@@ -776,16 +783,24 @@ class _OrderReceipt extends StatelessWidget {
       order.placedAt,
       timeZone: timeZone,
     );
+    final confirmed = order.status == CheckoutOrderStatus.confirmed;
+    final status = checkoutOrderStatusTitle(l10n, order.status);
     return _StepSection(
-      title: l10n.checkoutOrderReceiptTitle,
-      message: l10n.checkoutOrderReceiptMessage,
+      title: confirmed
+          ? l10n.checkoutOrderReceiptTitle
+          : l10n.ordersDetailTitle,
+      message: confirmed
+          ? l10n.checkoutOrderReceiptMessage
+          : l10n.checkoutOrderCodeSemantics(order.code),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           StorefrontStatusBanner(
             key: const ValueKey('checkout-order-status'),
-            message: l10n.checkoutOrderConfirmedMessage(order.code),
-            icon: Icons.task_alt_outlined,
+            message: confirmed
+                ? l10n.checkoutOrderConfirmedMessage(order.code)
+                : status,
+            icon: confirmed ? Icons.task_alt_outlined : Icons.info_outline,
           ),
           const SizedBox(height: AppSpacing.md),
           Semantics(
@@ -1085,7 +1100,7 @@ class _CheckoutActions extends ConsumerWidget {
               CheckoutPendingOperationKind.order =>
         (
           key: 'checkout-order-retry',
-          label: l10n.checkoutRetryAction,
+          label: l10n.checkoutCheckOrder,
           enabled: true,
           action: controller.retry,
         ),

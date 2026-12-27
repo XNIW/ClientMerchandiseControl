@@ -250,6 +250,37 @@ final class CheckoutController extends Notifier<CheckoutState> {
     return loading;
   }
 
+  /// Soltanto il gesto sul journal visualizzato autorizza il replay.
+  /// Una normale apertura della route ricostruisce solo lo stato pendente.
+  Future<void> verifyFromCart(CheckoutLocalDraft shown) {
+    final expected = shown.pendingOperation;
+    if (shown.orderId != null ||
+        expected == null ||
+        expected.kind != CheckoutPendingOperationKind.order ||
+        shown.ownerSubjectId != _ownerSubjectId ||
+        shown.shopSlug != _shopSlug) {
+      return Future.value();
+    }
+    return _serialize(() async {
+      final generation = ++_generation;
+      await _loadReceipt(generation, cart: state.cart);
+      if (!_isCurrent(generation)) return;
+      final context = _captureContext();
+      final pending = state.pendingOperation;
+      if (context == null ||
+          !_isCurrentContext(context) ||
+          pending == null ||
+          pending.kind != expected.kind ||
+          pending.idempotencyKey != expected.idempotencyKey ||
+          pending.quoteId != expected.quoteId ||
+          pending.expectedQuoteVersion != expected.expectedQuoteVersion ||
+          pending.cartVersion != expected.cartVersion ||
+          pending.paymentMethod != expected.paymentMethod)
+        return;
+      await _executeOrder(pending, context);
+    });
+  }
+
   Future<void> retry() {
     final context = _captureContext();
     if (context == null) return Future<void>.value();
@@ -270,6 +301,14 @@ final class CheckoutController extends Notifier<CheckoutState> {
       if (state.failureKind == CheckoutFailureKind.staleCart ||
           state.failureKind == CheckoutFailureKind.cartUnavailable) {
         await ref.read(checkoutCartRefreshProvider)();
+        if (!_isCurrentContext(context)) return;
+        final refreshed = ref.read(checkoutCartStateProvider);
+        if (refreshed.status == CartViewStatus.ready &&
+            refreshed.snapshot?.isEmpty == false &&
+            refreshed.snapshot?.unavailableItemCount == 0) {
+          _contextKey = null;
+          ref.invalidateSelf();
+        }
         return;
       }
       final account = ref.read(checkoutAccountStateProvider);
@@ -282,12 +321,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
       }
       final cart = state.cart;
       if (cart == null) {
-        await _loadReceipt(
-          ++_generation,
-          cart: null,
-          preflightOnly: true,
-          ownsOperation: true,
-        );
+        await _loadReceipt(++_generation, cart: null, preflightOnly: true);
         return;
       }
       await _load(
@@ -301,7 +335,6 @@ final class CheckoutController extends Notifier<CheckoutState> {
             !(ref.read(checkoutDeliveryContextStateProvider).status ==
                     DeliveryContextViewStatus.loading &&
                 ref.read(checkoutDeliveryContextStateProvider).context == null),
-        ownsOperation: true,
       );
     });
   }
@@ -716,7 +749,6 @@ final class CheckoutController extends Notifier<CheckoutState> {
     required CustomerDeliveryContext? deliveryContext,
     required bool restoreNotice,
     bool checkoutContextReady = true,
-    bool ownsOperation = false,
   }) async {
     final owner = _ownerSubjectId;
     final shop = _shopSlug;
@@ -737,7 +769,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
           .read(checkoutDraftStoreProvider)
           .read(ownerSubjectId: owner, shopSlug: shop);
       if (!_isCurrentContext(context)) return;
-      if (await _restorePendingOrder(
+      if (_restorePendingOrder(
         draft,
         context: context,
         cart: cart,
@@ -745,7 +777,6 @@ final class CheckoutController extends Notifier<CheckoutState> {
         options: null,
         paymentOptions: null,
         deliveryContext: deliveryContext,
-        serializeOrder: !ownsOperation,
       )) {
         return;
       }
@@ -833,7 +864,9 @@ final class CheckoutController extends Notifier<CheckoutState> {
           quote = response.quote;
           if (quote == null) {
             restoreFailure = _failureFor(response.status);
-          } else if (quote.cartVersion != cart.version ||
+          } else if (quote.status == CheckoutQuoteStatus.consumed ||
+              quote.status == CheckoutQuoteStatus.invalidated ||
+              quote.cartVersion != cart.version ||
               !sameDestination ||
               quote.fulfillmentMode != selection.mode ||
               quote.addressId != selection.addressId ||
@@ -899,7 +932,6 @@ final class CheckoutController extends Notifier<CheckoutState> {
     int generation, {
     required CustomerCartSnapshot? cart,
     bool preflightOnly = false,
-    bool ownsOperation = false,
   }) async {
     final owner = _ownerSubjectId;
     final shop = _shopSlug;
@@ -915,7 +947,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
           .read(checkoutDraftStoreProvider)
           .read(ownerSubjectId: owner, shopSlug: shop);
       if (!_isCurrentContext(context)) return;
-      if (await _restorePendingOrder(
+      if (_restorePendingOrder(
         draft,
         context: context,
         cart: cart,
@@ -923,7 +955,6 @@ final class CheckoutController extends Notifier<CheckoutState> {
         options: null,
         paymentOptions: null,
         deliveryContext: null,
-        serializeOrder: !ownsOperation,
       )) {
         return;
       }
@@ -1016,7 +1047,10 @@ final class CheckoutController extends Notifier<CheckoutState> {
         .readOrder(shopSlug: context.shopSlug, orderId: orderId);
     if (!_isCurrentContext(context)) return true;
     final order = response.order;
-    if (response.status != CheckoutOrderRemoteStatus.ok || order == null) {
+    if (response.status != CheckoutOrderRemoteStatus.ok ||
+        order == null ||
+        order.id != orderId ||
+        order.shopSlug != context.shopSlug) {
       _publish(
         CheckoutState.failure(
           failureKind: _failureForOrder(response.status),
@@ -1043,7 +1077,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
     return true;
   }
 
-  Future<bool> _restorePendingOrder(
+  bool _restorePendingOrder(
     CheckoutLocalDraft? draft, {
     required _CheckoutContext context,
     required CustomerCartSnapshot? cart,
@@ -1051,9 +1085,8 @@ final class CheckoutController extends Notifier<CheckoutState> {
     required StorefrontFulfillmentOptions? options,
     required StorefrontPaymentOptions? paymentOptions,
     required CustomerDeliveryContext? deliveryContext,
-    bool serializeOrder = true,
-  }) async {
-    if (!_isCurrentContext(context)) return false;
+  }) {
+    if (!_isCurrentContext(context) || draft?.orderId != null) return false;
     final pending = draft?.pendingOperation;
     if (pending?.kind != CheckoutPendingOperationKind.order ||
         pending?.paymentMethod == null ||
@@ -1075,17 +1108,6 @@ final class CheckoutController extends Notifier<CheckoutState> {
         notice: CheckoutNoticeKind.restored,
       ),
     );
-    Future<void> execute() async {
-      if (!_isCurrentContext(context)) return;
-      await _executeOrder(pending!, context);
-    }
-
-    if (serializeOrder) {
-      await _serialize(execute);
-    } else {
-      // retry() possiede già il mutex: non deve attendere la propria Future.
-      await execute();
-    }
     return true;
   }
 
@@ -1257,7 +1279,19 @@ final class CheckoutController extends Notifier<CheckoutState> {
           notice: CheckoutNoticeKind.orderConfirmed,
           isBusy: false,
         );
-        await _persistAndPublish(receipt, context);
+        if (response.idempotent || order.idempotent) {
+          // Il replay restituisce il payload del primo commit, che può
+          // precedere un annullamento. Fissare prima l'ID e poi rileggerlo.
+          if (!await _persist(
+            receipt,
+            context: context,
+            hideOrderOnFailure: true,
+          ))
+            return;
+          await _loadReceipt(context.generation, cart: state.cart);
+        } else {
+          await _persistAndPublish(receipt, context);
+        }
         if (!_isCurrentContext(context)) return;
         // La Home può aver già caricato la cronologia prima di questo ordine.
         // La sua rilettura è indipendente dalla conferma e dal carrello.
@@ -1318,6 +1352,18 @@ final class CheckoutController extends Notifier<CheckoutState> {
     _CheckoutContext context,
   ) async {
     if (!_isCurrentContext(context)) return;
+    if (response.status == CheckoutOrderRemoteStatus.idempotencyConflict ||
+        response.status == CheckoutOrderRemoteStatus.paymentMethodConflict) {
+      // Una chiave in conflitto non identifica con certezza questo acquisto.
+      _publish(
+        state.copyWith(
+          status: CheckoutViewStatus.failure,
+          failureKind: CheckoutFailureKind.conflict,
+          isBusy: false,
+        ),
+      );
+      return;
+    }
     final failure = _failureForOrder(response.status);
     // Il replay precede il caricamento delle opzioni. In caso di rifiuto
     // il cliente può ricaricare il flusso o tornare al catalogo.
@@ -1390,6 +1436,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
   Future<bool> _persist(
     CheckoutState value, {
     required _CheckoutContext context,
+    bool hideOrderOnFailure = false,
   }) async {
     if (!_isCurrentContext(context)) return false;
     try {
@@ -1413,11 +1460,16 @@ final class CheckoutController extends Notifier<CheckoutState> {
     } on Object {
       if (!_isCurrentContext(context)) return false;
       _publish(
-        value.copyWith(
-          pendingOperation: null,
-          failureKind: CheckoutFailureKind.unexpected,
-          isBusy: false,
-        ),
+        hideOrderOnFailure
+            ? state.copyWith(
+                isBusy: false,
+                failureKind: CheckoutFailureKind.unexpected,
+              )
+            : value.copyWith(
+                pendingOperation: null,
+                failureKind: CheckoutFailureKind.unexpected,
+                isBusy: false,
+              ),
       );
       return false;
     }

@@ -139,13 +139,13 @@ void main() {
     expect(restored?.selection.paymentMethod, isNull);
   });
 
-  test('record corrotto resta intatto e non provoca crash', () async {
+  test('record corrotto resta intatto e segnala errore recuperabile', () async {
     preferences.values[SharedPreferencesCheckoutDraftStore.storageKey] =
         '{"version":1,"totalClp":1}';
 
-    expect(
-      await store.read(ownerSubjectId: _owner, shopSlug: 'storefront-test'),
-      isNull,
+    await expectLater(
+      store.read(ownerSubjectId: _owner, shopSlug: 'storefront-test'),
+      throwsFormatException,
     );
     expect(
       preferences.values[SharedPreferencesCheckoutDraftStore.storageKey],

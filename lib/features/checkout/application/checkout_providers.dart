@@ -48,30 +48,29 @@ final checkoutClockProvider = Provider<DateTime Function()>((ref) {
   return () => DateTime.now().toUtc();
 });
 
-enum CheckoutRecovery { pending, receipt }
-
 /// Il carrello legge solo il journal locale. Il controller che riconcilia
 /// l'ordine si avvia quando il cliente sceglie di verificarlo.
-final checkoutRecoveryProvider = FutureProvider.autoDispose<CheckoutRecovery?>((
-  ref,
-) async {
-  final owner = ref.watch(
-    customerAccountIdentityProvider.select((identity) => identity?.subjectId),
-  );
-  final shop = ref.watch(
-    appConfigProvider.select((config) => config.storefrontShopSlug),
-  );
-  if (owner == null || shop == null) return null;
-  final draft = await ref
-      .watch(checkoutDraftStoreProvider)
-      .read(ownerSubjectId: owner, shopSlug: shop);
-  if (draft == null ||
-      draft.shopSlug != shop ||
-      draft.ownerSubjectId != owner) {
-    return null;
-  }
-  if (draft.pendingOperation?.kind == CheckoutPendingOperationKind.order) {
-    return CheckoutRecovery.pending;
-  }
-  return draft.orderId != null ? CheckoutRecovery.receipt : null;
-});
+final checkoutRecoveryProvider =
+    FutureProvider.autoDispose<CheckoutLocalDraft?>((ref) async {
+      final owner = ref.watch(
+        customerAccountIdentityProvider.select(
+          (identity) => identity?.subjectId,
+        ),
+      );
+      final shop = ref.watch(
+        appConfigProvider.select((config) => config.storefrontShopSlug),
+      );
+      if (owner == null || shop == null) return null;
+      final draft = await ref
+          .watch(checkoutDraftStoreProvider)
+          .read(ownerSubjectId: owner, shopSlug: shop);
+      if (draft == null ||
+          draft.shopSlug != shop ||
+          draft.ownerSubjectId != owner) {
+        return null;
+      }
+      if (draft.pendingOperation?.kind == CheckoutPendingOperationKind.order) {
+        return draft;
+      }
+      return draft.orderId != null ? draft : null;
+    });

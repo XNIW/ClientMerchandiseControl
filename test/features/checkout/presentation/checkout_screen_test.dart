@@ -293,6 +293,13 @@ void main() {
           expect(store.draft, isNull);
         } else {
           expect(router.state.uri.path, AppRoutes.checkoutLocation);
+          if (pending) {
+            expect(repository.orderRequests, isEmpty);
+            final verify = find.byKey(const ValueKey('checkout-order-retry'));
+            await tester.ensureVisible(verify);
+            await tester.tap(verify);
+            await tester.pumpAndSettle();
+          }
           expect(
             find.byKey(const ValueKey('checkout-order-receipt')),
             findsOneWidget,
@@ -434,6 +441,11 @@ void main() {
           expect(restored.options, isNull);
           expect(restored.cart, isNull);
           expect(restored.pendingOperation!.idempotencyKey, checkoutTestKey);
+          expect(repository.orderRequests, isEmpty);
+          final verify = find.byKey(const ValueKey('checkout-order-retry'));
+          await tester.ensureVisible(verify);
+          await tester.tap(verify);
+          await tester.pumpAndSettle();
           expect(repository.orderRequests, hasLength(1));
           expect(tester.takeException(), isNull);
           await tester.pump(const Duration(seconds: 5));

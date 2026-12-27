@@ -269,7 +269,7 @@ class _OrderRecovery extends ConsumerWidget {
     }
     final result = recovery.asData?.value;
     if (result == null) return const SizedBox.shrink();
-    final pending = result == CheckoutRecovery.pending;
+    final pending = result.orderId == null;
     if (pendingOnly && !pending) return const SizedBox.shrink();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -281,7 +281,19 @@ class _OrderRecovery extends ConsumerWidget {
           ),
         FilledButton.icon(
           key: const ValueKey('cart-recover-order'),
-          onPressed: () => context.push(AppRoutes.checkoutLocation),
+          onPressed: () {
+            if (!identical(
+              ref.read(checkoutRecoveryProvider).asData?.value,
+              result,
+            ))
+              return;
+            if (pending) {
+              ref
+                  .read(checkoutControllerProvider.notifier)
+                  .verifyFromCart(result);
+            }
+            context.push(AppRoutes.checkoutLocation);
+          },
           icon: const Icon(Icons.receipt_long_outlined),
           label: Text(
             pending ? l10n.checkoutCheckOrder : l10n.checkoutViewReceipt,

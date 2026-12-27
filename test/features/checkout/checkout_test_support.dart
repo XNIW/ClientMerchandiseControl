@@ -308,12 +308,13 @@ CheckoutRemoteResponse checkoutTestResponse({
 );
 
 CheckoutOrder checkoutTestOrderSnapshot({
+  CheckoutOrderStatus status = CheckoutOrderStatus.confirmed,
   bool idempotent = false,
   CheckoutOrderFulfillment? fulfillment,
 }) => CheckoutOrder(
   id: checkoutTestOrder,
   code: checkoutTestOrderCode,
-  status: CheckoutOrderStatus.confirmed,
+  status: status,
   version: 1,
   shopSlug: 'storefront-test',
   fulfillmentMode: CheckoutFulfillmentMode.pickup,
@@ -444,7 +445,9 @@ final class FakeCheckoutRepository implements CheckoutRepository {
       key: idempotencyKey,
     ));
     await beforeOrderResponse?.call();
-    return _resolveOrder(orderOutcomes);
+    final response = await _resolveOrder(orderOutcomes);
+    if (response.order != null) readOrderOutcome ??= response;
+    return response;
   }
 
   @override

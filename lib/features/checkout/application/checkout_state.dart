@@ -133,9 +133,11 @@ final class CheckoutState {
     return context.version == selection.deliveryContextVersion &&
         ((mode == CheckoutFulfillmentMode.delivery &&
                 context.mode == CustomerDeliveryMode.delivery &&
+                selectedAddress != null &&
                 context.addressId == selection.addressId) ||
             (mode == CheckoutFulfillmentMode.pickup &&
                 context.mode == CustomerDeliveryMode.pickup &&
+                selectedPickupPoint != null &&
                 context.pickupPointId == selection.pickupPointId));
   }
 

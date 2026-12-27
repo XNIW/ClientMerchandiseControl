@@ -50,13 +50,8 @@ final class SharedPreferencesCheckoutDraftStore implements CheckoutDraftStore {
       _validateContext(ownerSubjectId, shopSlug);
       final encoded = await _preferences.getString(storageKey);
       if (encoded == null) return null;
-      final List<CheckoutLocalDraft> drafts;
-      try {
-        drafts = _decodeDrafts(encoded);
-      } on FormatException {
-        // Non cancellare un journal ambiguo o un altro scope se è corrotto.
-        return null;
-      }
+      // Il carrello offre la riprova e conserva il journal se è illeggibile.
+      final drafts = _decodeDrafts(encoded);
       if (_isLegacy(encoded)) {
         // Una sola scrittura sostituisce il legacy dopo la decodifica completa.
         // Se fallisce, il record precedente rimane disponibile al prossimo avvio.

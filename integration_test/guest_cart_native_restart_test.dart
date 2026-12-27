@@ -33,6 +33,8 @@ import 'package:test_api/src/backend/invoker.dart' show Invoker;
 import 'package:path/path.dart' as path;
 import 'package:path_provider/path_provider.dart';
 
+import 'support/native_ios_semantics.dart';
+
 const _apiVersion = 'guest-cart-native-evidence.v1';
 const _firstId = 'f0541000-0000-4000-8000-000000000001';
 const _secondId = 'f0541000-0000-4000-8000-000000000002';
@@ -52,6 +54,7 @@ void main() {
   // questo Future atteso parte dopo postTest e dopo cleanup/report native SDK.
   tearDownAll(() => publisher.publish(binding));
   binding = _NativeCartTestBinding();
+  prepareNativeIosSemantics(binding);
   testWidgets('carrello guest recuperato dopo processo nativo terminato', (
     tester,
   ) async {

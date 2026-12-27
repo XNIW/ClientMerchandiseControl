@@ -31,6 +31,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 // ignore: depend_on_referenced_packages, implementation_imports
 import 'package:test_api/src/backend/invoker.dart' show Invoker;
 import '../test/support/storefront_surface_fixtures.dart';
+import 'support/native_ios_semantics.dart';
 
 void _check(bool ok, String step) {
   if (!ok) throw StateError(step);
@@ -63,26 +64,7 @@ void main() {
     await run.mark('pass');
   });
   binding = _OrderBinding();
-  // Su iOS al cold start la richiesta nativa di accessibilità può arrivare
-  // durante il test. Attivare l'albero prima della misura del tester, attendere
-  // il primo frame e rilasciare il nostro handle al termine della suite.
-  if (Platform.isIOS) {
-    setUpAll(() async {
-      final semantics = binding.ensureSemantics();
-      addTearDown(semantics.dispose);
-      final policy = binding.framePolicy;
-      try {
-        binding.framePolicy =
-            LiveTestWidgetsFlutterBindingFramePolicy.fullyLive;
-        runApp(const SizedBox.shrink());
-        await binding.waitUntilFirstFrameRasterized.timeout(
-          const Duration(seconds: 8),
-        );
-      } finally {
-        binding.framePolicy = policy;
-      }
-    });
-  }
+  prepareNativeIosSemantics(binding);
   testWidgets('Acquisto sul server isolato', (tester) async {
     _check(kDebugMode, 'debug');
     final dir = await getApplicationSupportDirectory();

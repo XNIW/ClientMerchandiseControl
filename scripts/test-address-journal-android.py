@@ -211,6 +211,7 @@ with patch.object(runner, 'service_uri', return_value='http://127.0.0.1:1234/fix
                 runner.emulator = Mock()
                 runner.emulator.poll.return_value = None
                 sequence = []
+                spool = {}
                 frame = b'\x89PNG\r\n\x1a\ntransport fixture'
                 manifest = [dict(screenshotName=f'{index:02d}-fixture',
                     byteLength=len(frame), sha256=hashlib.sha256(frame).hexdigest())
@@ -232,14 +233,32 @@ with patch.object(runner, 'service_uri', return_value='http://127.0.0.1:1234/fix
                     if args[3:] == ['emu', 'avd', 'name']:
                         sequence.append('verify-device')
                         return (0, runner.avd_name + '\nOK')
-                    self.assertEqual(args[3:7], ['shell', '-T', '-n', 'run-as'])
+                    if args[3:] == ['get-state']:
+                        return (0, 'device')
+                    if args[3:] == ['shell', 'pidof', M.OWNED.VISUAL_PACKAGE]:
+                        sequence.append('verify-pid')
+                        return (0, str(runner.visual_vm_pid))
+                    if args[3:5] == ['pull', '-Z']:
+                        sequence.append('pull')
+                        with Path(args[-1]).open('xb') as destination:
+                            destination.write(spool[args[-2]])
+                        return (0, '')
+                    self.assertEqual(args[3:6], ['shell', '-T', '-n'])
+                    i = args.index('run-as')
+                    self.assertEqual(args[i:i + 3], ['run-as', M.OWNED.VISUAL_PACKAGE, 'tar'])
                     sequence.append('export')
-                    with tarfile.open(fileobj=kwargs['stdout_file'], mode='w') as archive:
+                    payload = io.BytesIO()
+                    with tarfile.open(fileobj=payload, mode='w') as archive:
                         for item in manifest:
                             entry = tarfile.TarInfo(item['screenshotName'] + '.png')
                             entry.size = len(frame)
                             archive.addfile(entry, io.BytesIO(frame))
-                    return (0, '')
+                    data = spool[args[-1]] = payload.getvalue()
+                    return (0, f'{len(data)}\n{hashlib.sha256(data).hexdigest()}  {args[-1]}')
+
+                def attest(_adb, **_kwargs):
+                    sequence.append('attest')
+                    runner.installed_fixture = {'uid': 10123, 'apk_sha256': 'a' * 64}
 
                 expected_order = ['preflight', 'build', 'prepare', 'capture', 'attest']
                 with patch.object(runner, 'preflight_visual_host', side_effect=lambda:
@@ -253,11 +272,11 @@ with patch.object(runner, 'service_uri', return_value='http://127.0.0.1:1234/fix
                         side_effect=lambda adb, *_args: runner.attest_fixture_installed(adb)), \
                      patch.object(runner, 'attest_visual_os_frames'), \
                      patch.object(runner, 'command', side_effect=command), \
-                     patch.object(runner, 'attest_fixture_installed', side_effect=lambda _adb:
-                        sequence.append('attest')):
+                     patch.object(runner, 'attest_fixture_installed', side_effect=attest):
                     if count == 137:
                         runner.execute()
-                        expected_order += ['verify-device', 'export']
+                        expected_order += ['verify-device', 'export', 'pull',
+                            'verify-device', 'attest', 'verify-pid']
                         self.assertEqual(runner.capture_count, 137)
                         self.assertEqual(len(list(visual.glob('*.png'))), 137)
                     else:

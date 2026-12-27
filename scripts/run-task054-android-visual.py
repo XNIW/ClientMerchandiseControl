@@ -703,11 +703,11 @@ class AndroidVisualRunner:
             raise Failure(self.phase, 124, 'budget trasferimento archivio esaurito')
         return remaining
 
-    def attest_archive_retry_identity(self, adb, deadline):
+    def attest_archive_identity(self, adb, deadline):
         self.phase = 'capture-retry-identity'
         if self.installed_fixture is None or self.visual_vm_pid is None or self.visual_vm_pid <= 0:
             raise Failure(self.phase, 2, 'identità originale della fixture assente')
-        # Una chiusura prematura di shell_v2 può lasciare temporaneamente
+        # Una chiusura prematura del trasporto può lasciare temporaneamente
         # offline lo stesso seriale. Nessun restart ADB, cambio device o
         # proroga: la nuova attestazione consuma il budget originale del tar.
         while True:
@@ -717,9 +717,11 @@ class AndroidVisualRunner:
                 min(3, self.transfer_time_remaining(deadline)), check=False)
             if code == 0 and state == 'device':
                 break
-            if state not in ('offline', 'error: device offline', 'adb: error: device offline'):
+            missing = f"device '{self.serial}' not found"
+            if state not in ('offline', 'error: device offline', 'adb: error: device offline',
+                             'error: ' + missing, 'adb: error: ' + missing):
                 raise Failure(self.phase, 2, 'stato ADB non attestabile')
-            print('ADB offline dopo archivio parziale, attendo lo stesso seriale', flush=True)
+            print('ADB temporaneamente assente, attendo lo stesso seriale', flush=True)
             time.sleep(min(0.5, self.transfer_time_remaining(deadline)))
         self.verify_owned_device(adb, min(10, self.transfer_time_remaining(deadline)))
         original_fixture = self.installed_fixture
@@ -738,23 +740,49 @@ class AndroidVisualRunner:
 
     def transfer_visual_archive(self, adb, archive, deadline):
         self.phase = 'capture-transport'
-        with archive.open('xb') as output:
-            remaining = self.transfer_time_remaining(deadline)
-            attempt = {'protocol': 'shell_v2', 'byte_count': 0,
-                'exit_code': None, 'verified': False}
-            self.capture_archive = attempt
-            self.capture_archive_attempts.append(attempt)
-            try:
-                # Raw shell -T requires shell_v2 and preserves the remote exit
-                # status while keeping stderr outside the binary stdout stream.
-                code, _ = self.command([str(adb), '-s', self.serial, 'shell', '-T', '-n',
-                    'run-as', VISUAL_PACKAGE, 'tar', '-cf', '-',
-                    '-C', 'cache/task054-flutter-frames', '.'], remaining,
-                    capture=False, check=False, stdout_file=output, stderr_file=subprocess.DEVNULL)
-                attempt['exit_code'] = code
-                return code
-            finally:
-                attempt['byte_count'] = os.fstat(output.fileno()).st_size
+        if archive.exists() or archive.is_symlink():
+            raise Failure(self.phase, 2, 'destinazione di trasferimento già presente')
+        attempt = {'protocol': 'adb_sync', 'byte_count': 0, 'exit_code': None, 'verified': False}
+        self.capture_archive = attempt
+        self.capture_archive_attempts.append(attempt)
+        # Directory privata nel solo AVD effimero. In caso di perdita del
+        # seriale la rimuove il cleanup dell'AVD, senza toccare altri device.
+        folder = '/data/local/tmp/cmc-' + uuid.uuid4().hex
+        remote = folder + '/frames.tar'
+        target = [str(adb), '-s', self.serial]
+        # shell_v2 restituisce solo esito, dimensione e digest. pipefail
+        # propaga anche un errore tar successivo all'ultimo byte scritto.
+        code, metadata = self.command(target + ['shell', '-T', '-n',
+            'set', '-o', 'pipefail', '&&', 'umask', '077', '&&',
+            'mkdir', folder, '&&', 'run-as', VISUAL_PACKAGE, 'tar', '-cf', '-',
+            '-C', 'cache/task054-flutter-frames', '.', '|', 'cat', '>', remote,
+            '&&', 'stat', '-c', '%s', remote, '&&', 'sha256sum', remote],
+            self.transfer_time_remaining(deadline), check=False)
+        if code:
+            attempt['exit_code'] = code
+            return code
+        match = re.fullmatch(r'([1-9][0-9]{0,11})\n([a-f0-9]{64})  ' + re.escape(remote), metadata)
+        if match is None:
+            raise Failure(self.phase, 1, 'dimensione o SHA archivio remoto non verificabile')
+        try:
+            code, _ = self.command(target + ['pull', '-Z', remote, str(archive)],
+                self.transfer_time_remaining(deadline), check=False)
+            attempt['exit_code'] = code
+        finally:
+            if archive.is_file() and not archive.is_symlink():
+                attempt['byte_count'] = archive.stat().st_size
+        if code:
+            return code
+        self.phase = 'capture-completeness'
+        if attempt['byte_count'] != int(match[1]):
+            raise Failure(self.phase, 1, 'dimensione archivio diversa dal tar sul dispositivo')
+        digest = hashlib.sha256()
+        with archive.open('rb') as stream:
+            for chunk in iter(lambda: stream.read(65536), b''):
+                digest.update(chunk)
+        if digest.hexdigest() != match[2]:
+            raise Failure(self.phase, 1, 'SHA archivio diverso dal tar sul dispositivo')
+        return 0
 
     def collect_visual_frames(self, adb, visual_output, deadline):
         self.phase = 'capture-completeness'
@@ -787,11 +815,11 @@ class AndroidVisualRunner:
             staged.mkdir()
             transfer_deadline = min(deadline, time.monotonic() + 25)
             code = self.transfer_visual_archive(adb, archive, transfer_deadline)
-            if (code == 255 and 0 < self.capture_archive['byte_count'] < minimum_payload_bytes
+            if (code in (1, 255) and 0 < self.capture_archive['byte_count'] < minimum_payload_bytes
                     and time.monotonic() < transfer_deadline):
-                # The shell client uses 255 for a missing exit packet as well.
-                # Fewer bytes than the PNG payload proves an incomplete plain tar.
-                self.attest_archive_retry_identity(adb, transfer_deadline)
+                # Una sola ripresa su file nuovo, esclusivamente davanti a
+                # un pull fallito e certamente più corto dei soli PNG.
+                self.attest_archive_identity(adb, transfer_deadline)
                 archive = Path(spool) / 'frames-recovered.tar'
                 code = self.transfer_visual_archive(adb, archive, transfer_deadline)
             if code:
@@ -799,6 +827,8 @@ class AndroidVisualRunner:
                 raise Failure(self.phase, exit_code, 'esportazione archivio Flutter fallita')
             if self.emulator.poll() is not None:
                 raise Failure(self.phase, 2, 'emulatore proprio terminato durante il trasferimento')
+            self.attest_archive_identity(adb, transfer_deadline)
+            self.transfer_time_remaining(transfer_deadline)
             self.phase = 'capture-completeness'
             stage_visual_frames(archive, expected, staged)
             self.capture_archive['verified'] = True

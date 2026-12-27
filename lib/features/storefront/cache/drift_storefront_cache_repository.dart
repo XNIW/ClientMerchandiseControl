@@ -107,7 +107,10 @@ class DriftStorefrontCacheRepository implements StorefrontCacheRepository {
       sort: sort,
     );
     final refreshedAt = await _scopeTime(shopSlug, scope);
-    final metadata = await _metadata(shopSlug);
+    final (metadata, selective) = await _pageMetadata(
+      shopSlug,
+      sort == StorefrontCatalogSort.name ? categorySlug : null,
+    );
     if (refreshedAt == null || metadata == null || !_usable(refreshedAt)) {
       return null;
     }
@@ -116,7 +119,10 @@ class DriftStorefrontCacheRepository implements StorefrontCacheRepository {
       ..where((row) {
         var predicate = row.shopSlug.equals(shopSlug);
         if (categorySlug != null) {
-          predicate &= row.categorySlug.equals(categorySlug);
+          predicate &= _category(
+            row.categorySlug.equals(categorySlug),
+            selective,
+          );
         }
         if (availability != null) {
           predicate &= row.availability.equals(
@@ -159,7 +165,7 @@ class DriftStorefrontCacheRepository implements StorefrontCacheRepository {
       );
     }
     final offset = _decodeCursor(cursor);
-    final metadata = await _metadata(shopSlug);
+    final (metadata, selective) = await _pageMetadata(shopSlug, categorySlug);
     if (metadata == null || !_usable(metadata.refreshedAt)) return null;
     final escaped = _escapeLike(normalizedQuery);
     final search = '%$escaped%';
@@ -169,7 +175,10 @@ class DriftStorefrontCacheRepository implements StorefrontCacheRepository {
             row.shopSlug.equals(shopSlug) &
             row.normalizedSearchText.like(search, escapeChar: r'\');
         if (categorySlug != null) {
-          predicate &= row.categorySlug.equals(categorySlug);
+          predicate &= _category(
+            row.categorySlug.equals(categorySlug),
+            selective,
+          );
         }
         return predicate;
       })
@@ -763,6 +772,36 @@ class DriftStorefrontCacheRepository implements StorefrontCacheRepository {
         .whereType<CachedStorefrontProductRow>()
         .toList(growable: false);
   }
+
+  // Per le categorie piccole conviene ordinare solo i risultati della categoria.
+  // La sonda legge al massimo 257 chiavi dall'indice nella query dei metadati.
+  // Per le categorie dense lasciamo a SQLite l'indice già ordinato per nome.
+  Future<(StorefrontCacheMetadataRow?, bool)> _pageMetadata(
+    String shopSlug,
+    String? categorySlug,
+  ) async {
+    if (categorySlug == null) return (await _metadata(shopSlug), false);
+    final products = database.cachedStorefrontProducts;
+    final probe = subqueryExpression<String>(
+      database.selectOnly(products)
+        ..addColumns([products.publicationId])
+        ..where(
+          products.shopSlug.equals(shopSlug) &
+              products.categorySlug.equals(categorySlug),
+        )
+        ..limit(1, offset: 256),
+    );
+    final table = database.storefrontCacheMetadata;
+    final query = database.select(table)
+      ..where((row) => row.shopSlug.equals(shopSlug));
+    final result = await query.addColumns([probe]).getSingleOrNull();
+    return (result?.readTable(table), result?.read(probe) == null);
+  }
+
+  Expression<bool> _category(Expression<bool> predicate, bool selective) =>
+      selective
+      ? FunctionCallExpression<bool>('unlikely', [predicate])
+      : predicate;
 
   Future<StorefrontCacheMetadataRow?> _metadata(String shopSlug) {
     final query = database.select(database.storefrontCacheMetadata)

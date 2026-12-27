@@ -7,6 +7,141 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  for (final size in [256, 257]) {
+    test(
+      'categoria con $size righe, ricerca e catalogo per nome fino a fine pagina',
+      () async {
+        final db = StorefrontCacheDatabase(NativeDatabase.memory());
+        addTearDown(db.close);
+        final cache = DriftStorefrontCacheRepository(db);
+        const shop = 'storefront-test';
+        const category = 'categoria-0';
+        final rows = List.generate(
+          size,
+          (index) => _product(index * 250, 'Café'),
+        );
+        await cache.writeCatalog(
+          shopSlug: shop,
+          page: StorefrontCatalogPage(
+            catalogVersion: 7,
+            items: [...rows.reversed, _product(1, 'Café')],
+            nextCursor: null,
+            sort: StorefrontCatalogSort.name,
+          ),
+          categorySlug: category,
+          availability: null,
+          discounted: null,
+        );
+        String? cursor;
+        var offset = 0;
+        do {
+          final page = (await cache.readCatalog(
+            shopSlug: shop,
+            cursor: cursor,
+            limit: 24,
+            categorySlug: category,
+            sort: StorefrontCatalogSort.name,
+          ))!.value;
+          final result = (await cache.readSearch(
+            shopSlug: shop,
+            query: 'cafe',
+            categorySlug: category,
+            limit: 24,
+            cursor: cursor,
+          ))!.value;
+          final ids = rows.skip(offset).take(24).map((row) => row.id);
+          expect(page.items.map((row) => row.id), ids);
+          expect(result.items.map((row) => row.id), ids);
+          expect(result.nextCursor, page.nextCursor);
+          offset += page.items.length;
+          cursor = page.nextCursor;
+          expect(cursor == null, offset == size);
+        } while (cursor != null);
+      },
+    );
+  }
+
+  test(
+    'ricerca selettiva a 25k, offset 48 e 40 pagine stabili',
+    () async {
+      final db = StorefrontCacheDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final cache = DriftStorefrontCacheRepository(db);
+      const shop = 'storefront-test';
+      final products = List.generate(
+        25000,
+        (i) => _product(i, 'Café ${i % 87}'),
+      );
+      await cache.writeCatalog(
+        shopSlug: shop,
+        page: StorefrontCatalogPage(
+          catalogVersion: 7,
+          items: products,
+          nextCursor: null,
+          sort: StorefrontCatalogSort.name,
+        ),
+        categorySlug: null,
+        availability: null,
+        discounted: null,
+      );
+      final ordered = [...products]
+        ..sort((a, b) {
+          final order = a.name.compareTo(b.name);
+          return order == 0 ? a.id.compareTo(b.id) : order;
+        });
+      Future<StorefrontSearchPage> search(
+        String? category,
+        String? cursor,
+      ) async => (await cache.readSearch(
+        shopSlug: shop,
+        query: 'cafe',
+        categorySlug: category,
+        limit: 24,
+        cursor: cursor,
+      ))!.value;
+      String? cursor;
+      for (var i = 0; i < 40; i++) {
+        final page = await search(null, cursor);
+        expect(
+          page.items.map((row) => row.id),
+          ordered.skip(i * 24).take(24).map((row) => row.id),
+        );
+        cursor = page.nextCursor;
+        expect(cursor, isNotNull);
+      }
+      const slug = 'categoria-222';
+      final expected = ordered
+          .where((item) => item.category.slug == slug)
+          .skip(48)
+          .take(24)
+          .map((item) => item.id)
+          .toList();
+      final offset = (await search(
+        slug,
+        (await search(slug, null)).nextCursor,
+      )).nextCursor;
+      expect(offset, isNotNull);
+      final samples = <int>[];
+      for (var i = 0; i < 35; i++) {
+        final watch = Stopwatch()..start();
+        final page = await search(slug, offset);
+        watch.stop();
+        expect(page.items.map((item) => item.id), expected);
+        if (i >= 5) samples.add(watch.elapsedMicroseconds);
+      }
+      final bytes = await db
+          .customSelect(
+            'SELECT page_count * page_size AS bytes FROM pragma_page_count, pragma_page_size',
+          )
+          .getSingle();
+      debugPrint(
+        'CACHE_250_SELECTIVE p95_us=${_percentile(samples, 0.95)} bytes=${bytes.read<int>("bytes")}',
+      );
+      expect(_percentile(samples, 0.95), lessThan(15000));
+    },
+    tags: const ['performance'],
+  );
+
   test(
     'small medium e 25k rispettano budget warm read/search e cap',
     () async {

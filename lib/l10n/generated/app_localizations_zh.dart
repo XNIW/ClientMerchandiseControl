@@ -1227,7 +1227,8 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cartIncreaseQuantity => 'Aumentar cantidad';
 
   @override
-  String get cartGuestRejectedLine => '此商品未添加到你的账户。你可以将其移除，或从商品目录重新添加。';
+  String get cartGuestRejectedLine =>
+      'No se agregó a tu cuenta. Puedes quitarlo o volver a agregarlo desde el catálogo.';
 
   @override
   String get cartUnavailableLine => 'Este producto ya no está disponible.';

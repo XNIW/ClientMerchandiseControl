@@ -667,7 +667,7 @@
   "@cartQuantityLabel": {"placeholders": {"quantity": {"type": "int"}}},
   "cartDecreaseQuantity": "Reducir cantidad",
   "cartIncreaseQuantity": "Aumentar cantidad",
-  "cartGuestRejectedLine": "此商品未添加到你的账户。你可以将其移除，或从商品目录重新添加。",
+  "cartGuestRejectedLine": "No se agregó a tu cuenta. Puedes quitarlo o volver a agregarlo desde el catálogo.",
   "cartUnavailableLine": "Este producto ya no está disponible.",
   "cartPriceChangedLine": "El precio cambió. Revisa el valor actual.",
   "cartPromotionChangedLine": "La promoción cambió. Revisa el valor actual.",

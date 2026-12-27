@@ -355,6 +355,7 @@
   "cartQuantityLabel": "Quantità: {quantity}",
   "cartDecreaseQuantity": "Riduci quantità",
   "cartIncreaseQuantity": "Aumenta quantità",
+  "cartGuestRejectedLine": "Questo articolo non è stato aggiunto al tuo account. Puoi rimuoverlo o aggiungerlo di nuovo dal catalogo.",
   "cartUnavailableLine": "Questo prodotto non è più disponibile.",
   "cartPriceChangedLine": "Il prezzo è cambiato. Controlla il valore attuale.",
   "cartPromotionChangedLine": "La promozione è cambiata. Controlla il valore attuale.",

@@ -47,6 +47,20 @@ class CheckoutPaymentScreen extends ConsumerWidget {
       ),
       body: state.status == CheckoutViewStatus.failure
           ? CheckoutFailureView(state: state)
+          : state.status == CheckoutViewStatus.loading || state.order != null
+          ? Center(
+              child: Semantics(
+                liveRegion: true,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: AppSpacing.md),
+                    Text(l10n.ordersLoading, textAlign: TextAlign.center),
+                  ],
+                ),
+              ),
+            )
           : quote == null || !quote.isConfirmed
           ? StorefrontPage(
               maxWidth: AppSizes.accountContentMaxWidth,

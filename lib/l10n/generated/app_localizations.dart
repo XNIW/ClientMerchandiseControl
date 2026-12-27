@@ -2173,6 +2173,12 @@ abstract class AppLocalizations {
   /// **'Aumentar cantidad'**
   String get cartIncreaseQuantity;
 
+  /// No description provided for @cartGuestRejectedLine.
+  ///
+  /// In es, this message translates to:
+  /// **'No se agregó a tu cuenta. Puedes quitarlo o volver a agregarlo desde el catálogo.'**
+  String get cartGuestRejectedLine;
+
   /// No description provided for @cartUnavailableLine.
   ///
   /// In es, this message translates to:

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:client_merchandise_control/app/router/app_routes.dart';
 import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
 import 'package:client_merchandise_control/features/account/application/customer_account_providers.dart';
@@ -36,6 +38,8 @@ enum _Scenario {
   carrelloOfflineDopoConferma,
   offlinePrimaInvio,
   rispostaPersa,
+  verificaInPagamento,
+  rigaOspiteRifiutata,
   preventivoScaduto,
   scadutoAlRecupero,
   recuperoSenzaContesto,
@@ -202,7 +206,8 @@ void registerPurchaseTests({PurchaseRestart? restart}) {
           cart.current = snapshot(version: 8);
         }
         final committed = <String>{};
-        final lost = scenario == _Scenario.rispostaPersa;
+        final inPayment = scenario == _Scenario.verificaInPagamento;
+        final lost = scenario == _Scenario.rispostaPersa || inPayment;
         final expiredOnReplay = scenario == _Scenario.scadutoAlRecupero;
         final noContext = scenario == _Scenario.recuperoSenzaContesto;
         final offline =
@@ -215,6 +220,11 @@ void registerPurchaseTests({PurchaseRestart? restart}) {
         }
         if (scenario == _Scenario.cambioAccount) {
           cart.current = snapshot(quantity: 1);
+        }
+        if (scenario == _Scenario.rigaOspiteRifiutata) {
+          cart.current = snapshot().withGuestRetained([
+            snapshot(quantity: 99).items.single.copyWith(isGuest: true),
+          ]);
         }
         final checkout = FakeCheckoutRepository()
           ..createOutcomes.add(
@@ -437,6 +447,43 @@ void registerPurchaseTests({PurchaseRestart? restart}) {
           expect(byKey('cart-line-$publication'), findsOneWidget);
           return;
         }
+        if (scenario == _Scenario.rigaOspiteRifiutata) {
+          await tap('nav-cart');
+          final card = byKey('cart-line-$publication');
+          expect(
+            find.descendant(
+              of: card,
+              matching: find.textContaining('No se agregó a tu cuenta'),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.descendant(of: card, matching: find.text('Disponible')),
+            findsNothing,
+          );
+          for (final button in ['decrease', 'increase']) {
+            final action = byKey('cart-$button-$publication');
+            expect(
+              tester
+                  .widget<IconButton>(
+                    find.descendant(
+                      of: action,
+                      matching: find.byType(IconButton),
+                    ),
+                  )
+                  .onPressed,
+              isNull,
+            );
+          }
+          expect(
+            tester
+                .widget<TextButton>(byKey('cart-remove-$publication'))
+                .onPressed,
+            isNotNull,
+          );
+          expect(cart.requests, isEmpty);
+          return;
+        }
         await tap('nav-catalog');
         await tester.enterText(byKey('catalog-search'), 'Café');
         await tester.testTextInput.receiveAction(TextInputAction.search);
@@ -508,7 +555,31 @@ void registerPurchaseTests({PurchaseRestart? restart}) {
             await restart.recordRequest(requestSignature());
             return;
           }
-          if (lost || expiredOnReplay || noContext) {
+          if (inPayment) {
+            final reading = Completer<CheckoutOrderRemoteResponse>();
+            checkout.readOrderOutcome = reading.future;
+            await tester.tap(byKey('storefront-status-action'));
+            final deadline = tester.binding.clock.fromNowBy(
+              const Duration(seconds: 5),
+            );
+            while (checkout.readOrderCalls == 0 &&
+                tester.binding.clock.now().isBefore(deadline)) {
+              await tester.pump(const Duration(milliseconds: 16));
+            }
+            await tester.pump();
+            expect(checkout.readOrderIds, [checkoutTestOrder]);
+            expect((await readDraft())!.orderId, checkoutTestOrder);
+            expect(checkout.orderRequests, hasLength(2));
+            expect(find.text('Checkout no disponible'), findsNothing);
+            expect(find.text('Cargando tus pedidos…'), findsOneWidget);
+            expect(pay, findsNothing);
+            reading.complete(
+              checkoutTestOrderResponse(
+                order: checkoutTestOrderSnapshot(fulfillment: fulfillment),
+              ),
+            );
+            await tester.pumpAndSettle();
+          } else if (lost || expiredOnReplay || noContext) {
             if (expiredOnReplay) cart.current = snapshot(version: 8);
             // Ricostruzione dell'app e dei provider. Il processo rimane lo stesso.
             await tester.pumpWidget(const SizedBox.shrink());

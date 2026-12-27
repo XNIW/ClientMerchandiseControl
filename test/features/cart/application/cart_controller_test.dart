@@ -188,7 +188,12 @@ void main() {
     addTearDown(first.dispose);
     final aa = await _waitFor(first, (st) => st.status == CartViewStatus.ready);
     expect(aa.snapshot!.unavailableItemCount, 1);
-    await first.read(cartControllerProvider.notifier).addProduct(_product());
+    final controller = first.read(cartControllerProvider.notifier);
+    await controller.adjustQuantity(_publicationId, -1);
+    expect(remote.mutationRequests, isEmpty);
+    await controller.setQuantity(_publicationId, 2);
+    expect(remote.mutationRequests, isEmpty);
+    await controller.addProduct(_product());
     expect(remote.mutationRequests.single.quantity, 1);
   });
   for (final clear in [true, false]) {

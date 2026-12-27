@@ -355,6 +355,7 @@
   "cartQuantityLabel": "数量：{quantity}",
   "cartDecreaseQuantity": "减少数量",
   "cartIncreaseQuantity": "增加数量",
+  "cartGuestRejectedLine": "此商品未添加到你的账户。你可以将其移除，或从商品目录重新添加。",
   "cartUnavailableLine": "此商品已不可用。",
   "cartPriceChangedLine": "价格已变更，请查看当前金额。",
   "cartPromotionChangedLine": "促销已变更，请查看当前金额。",

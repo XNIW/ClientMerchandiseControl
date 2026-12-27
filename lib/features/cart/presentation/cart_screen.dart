@@ -477,12 +477,16 @@ class _CartLineCard extends ConsumerWidget {
       line.quantity,
       price,
     );
-    final issue = switch (line.changeType) {
-      CartLineChangeType.priceChanged => l10n.cartPriceChangedLine,
-      CartLineChangeType.promotionChanged => l10n.cartPromotionChangedLine,
-      CartLineChangeType.unavailable => l10n.cartUnavailableLine,
-      CartLineChangeType.none => null,
-    };
+    final retained = state.isAuthenticated && line.isGuest;
+    final issue = retained
+        ? l10n.cartGuestRejectedLine
+        : switch (line.changeType) {
+            CartLineChangeType.priceChanged => l10n.cartPriceChangedLine,
+            CartLineChangeType.promotionChanged =>
+              l10n.cartPromotionChangedLine,
+            CartLineChangeType.unavailable => l10n.cartUnavailableLine,
+            CartLineChangeType.none => null,
+          };
     return Semantics(
       container: true,
       label: [semanticLabel, ?issue].join('. '),
@@ -535,10 +539,11 @@ class _CartLineCard extends ConsumerWidget {
                       ),
                     ),
                     const SizedBox(height: AppSpacing.xs),
-                    StorefrontAvailabilityBadge(
-                      availability: line.availability,
-                      compact: true,
-                    ),
+                    if (!retained)
+                      StorefrontAvailabilityBadge(
+                        availability: line.availability,
+                        compact: true,
+                      ),
                     if (issue != null) ...[
                       const SizedBox(height: AppSpacing.sm),
                       Text(
@@ -566,7 +571,7 @@ class _CartLineCard extends ConsumerWidget {
                           key: ValueKey('cart-decrease-${line.publicationId}'),
                           label: l10n.cartDecreaseQuantity,
                           icon: Icons.remove,
-                          onPressed: busy || line.quantity <= 1
+                          onPressed: busy || retained || line.quantity <= 1
                               ? null
                               : () => _handleCartMutation(
                                   () => ref

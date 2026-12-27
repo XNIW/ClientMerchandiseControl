@@ -667,6 +667,7 @@
   "@cartQuantityLabel": {"placeholders": {"quantity": {"type": "int"}}},
   "cartDecreaseQuantity": "Reducir cantidad",
   "cartIncreaseQuantity": "Aumentar cantidad",
+  "cartGuestRejectedLine": "No se agregó a tu cuenta. Puedes quitarlo o volver a agregarlo desde el catálogo.",
   "cartUnavailableLine": "Este producto ya no está disponible.",
   "cartPriceChangedLine": "El precio cambió. Revisa el valor actual.",
   "cartPromotionChangedLine": "La promoción cambió. Revisa el valor actual.",

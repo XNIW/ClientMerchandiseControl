@@ -305,13 +305,14 @@ final class CartController extends Notifier<CartState> {
     required bool relative,
   }) {
     return _withPublicationBusy(publicationId, (context) async {
+      // Rileggere nella coda dopo ogni tap. Una riga ospite rifiutata
+      // è solo locale: set sul server la aggiungerebbe all'account.
+      final line = _requireSnapshot().items
+          .where((item) => item.publicationId == publicationId)
+          .firstOrNull;
+      if (state.isAuthenticated && line?.isGuest == true) return;
       var quantity = value;
       if (relative) {
-        // Due tap nello stesso frame vedono la stessa riga. La base corretta
-        // è lo snapshot pubblicato dalla mutazione precedente nella coda.
-        final line = _requireSnapshot().items
-            .where((item) => item.publicationId == publicationId)
-            .firstOrNull;
         if (line == null || (value > 0 && !line.isAvailable)) return;
         quantity = line.quantity + value;
         if (quantity < 1 || quantity > customerCartMaximumQuantity) return;

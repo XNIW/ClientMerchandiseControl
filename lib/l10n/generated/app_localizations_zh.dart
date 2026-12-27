@@ -1227,6 +1227,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cartIncreaseQuantity => 'Aumentar cantidad';
 
   @override
+  String get cartGuestRejectedLine => '此商品未添加到你的账户。你可以将其移除，或从商品目录重新添加。';
+
+  @override
   String get cartUnavailableLine => 'Este producto ya no está disponible.';
 
   @override
@@ -3514,6 +3517,9 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get cartIncreaseQuantity => '增加数量';
+
+  @override
+  String get cartGuestRejectedLine => '此商品未添加到你的账户。你可以将其移除，或从商品目录重新添加。';
 
   @override
   String get cartUnavailableLine => '此商品已不可用。';

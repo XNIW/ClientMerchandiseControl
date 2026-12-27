@@ -1210,6 +1210,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cartIncreaseQuantity => 'Increase quantity';
 
   @override
+  String get cartGuestRejectedLine =>
+      'This item was not added to your account. Remove it or add it again from the catalog.';
+
+  @override
   String get cartUnavailableLine => 'This product is no longer available.';
 
   @override

@@ -7,6 +7,8 @@
 - `20818c6` limita il tracking live alla posizione fresca. `376b4d7` chiude
   la riapertura del carrello ospite dopo il primo accesso offline. `84e90df`
   evita una pagina di catalogo in più durante il rimbalzo iOS.
+- Dopo il TAR troncato nella CI di `5794dbc1`, `ef1fe0c` separa la creazione
+  remota dal download e verifica il corpus anche dopo il recupero su AVD.
 - Review indipendenti e re-review dei fix, handoff
   `CODEX_FIX_BLOCKED_TO_RE_REVIEW` e `CODEX_REVIEW_BLOCKED` sui gate integrati.
   [Matrice ed esiti](TASKS/EVIDENCE/TASK-054/verifica-client-2026-12-27.md).

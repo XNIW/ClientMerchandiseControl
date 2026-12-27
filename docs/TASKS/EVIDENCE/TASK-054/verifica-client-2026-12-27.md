@@ -325,3 +325,49 @@ indicato sopra e resta fuori da questo comando locale.
 debug, `:app:testDebugUnitTest` con 4 test, zero errori e zero skip,
 e build debug iOS simulatore con il solo override locale sopra indicato.
 Lockfile e localizzazioni generate invariati dopo il gate.
+
+## Ripresa del trasporto Android dopo il primo push
+
+Nella [CI di 5794dbc1](https://github.com/XNIW/ClientMerchandiseControl/actions/runs/52040466613)
+il job Android 160907741290 ha completato le 93 prove Flutter e i quattro
+ACK OS. Nell'artifact 17948282910 il TAR si ferma a 46.592 byte, exit 255.
+Dopo lo stato offline, il seriale non era attestabile. L'emulatore era
+attivo e il runner ha rifiutato il risultato. Il [workflow guest](https://github.com/XNIW/ClientMerchandiseControl/actions/runs/52040477614)
+ha superato entrambi i job. Verificati anche i due journal indirizzi con
+ricevute per processo e cleanup. Il primo push non costituisce un PASS CI.
+
+`ef1fe0c` prepara il TAR in una directory 0700 dell'AVD usa e getta.
+La shell restituisce esito, dimensione e digest. Il download binario usa
+`adb pull -Z`. Dopo il controllo del TAR si verificano nuovamente AVD,
+PID, UID e APK. Restano il limite condiviso di 25 secondi, un solo
+recupero dopo un trasferimento certamente parziale, i digest di ciascun
+PNG e i controlli OS. La rimozione dell'AVD elimina gli spool privati.
+
+Prova su AVD dedicato API 35 arm64, APK di `5794dbc1` e nuovo trasporto.
+Eseguiti build, driver con spool, controllo di fine test e trasferimento
+tramite i metodi del runner con lifecycle locale. PASS 93 casi, 137 PNG
+e 4 OS. Primo archivio completo di 17.977.344 byte. In una seconda raccolta
+sullo stesso processo il solo host di prova ha tagliato il primo download
+a 46.592 byte e iniettato exit 255. Rifiutato il parziale, riattestato il
+processo e scaricato un TAR nuovo, con 137/137 PNG identici. Rimozione app
+e AVD verificata. La perdita del collegamento in questa ripetizione è
+simulata. La CI Linux x86_64 è la verifica separata del trasporto hosted.
+
+PASS `python3 -B scripts/test-task054-android-runner.py` 46 test,
+`dart scripts/test-task054-os-sync.dart` 15, prove prebuilt e avvio 9+11.
+La prima ripetizione di check.sh ha rilevato una fixture non aggiornata in
+`test-address-journal-android.py`. Corretto il modello di trasporto,
+ripetuti tutti i 13 test con exit 0. Review indipendente e re-review dei
+tre script APPROVED. Il rilascio rimane BLOCKED.
+
+La CI di `5794dbc1` ha chiuso con 6 job su 7 riusciti. Build standard,
+smoke, due golden, 137+4 immagini e 89 fixture release iOS superati.
+Il job Quality Linux ha superato 1.404 test con lo skip dichiarato del
+golden tracking, più 11 test performance. Nessuno step saltato nei due
+workflow. Le prove macOS includono il confronto pixel escluso su Linux.
+
+Su `ef1fe0c` ripetuto `bash scripts/check.sh` fino a exit 0. Superati
+363 test Python, 1.405 test Flutter senza skip, cinque cicli di 14 casi
+concorrenti, 11 test performance, APK debug, test Gradle e build debug
+simulatore con l'override locale. Il diff successivo riguarda solo i
+registri. I risultati hosted definitivi sono nella ricevuta locale per SHA.

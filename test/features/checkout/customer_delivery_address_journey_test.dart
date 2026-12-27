@@ -219,6 +219,12 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byType(SnackBar), findsNothing);
         await tapKey('checkout-slot-$checkoutTestDeliverySlot');
+        final chosen = container.read(checkoutControllerProvider).selectedSlot!;
+        expect(find.textContaining(chosen.label), findsOneWidget);
+        expect(
+          find.text('4 ago 2026 15:00–17:00 · America/Santiago'),
+          findsOneWidget,
+        );
         await tapKey('checkout-next-slot');
         await tapKey('checkout-payment-cashOnDelivery');
         final summary = container.read(checkoutControllerProvider);
@@ -233,7 +239,11 @@ void main() {
           find.text('${created.label} · ${created.commune}'),
           findsOneWidget,
         );
-        expect(find.text(summary.selectedSlot!.label), findsOneWidget);
+        expect(summary.selectedSlot!.label, chosen.label);
+        expect(
+          find.text('4 ago 2026 15:00–17:00 · America/Santiago'),
+          findsOneWidget,
+        );
         expect(store.draft?.selection.addressId, created.id);
         // Riepilogo locale: nessuna conferma server inventata.
         expect(summary.quote, isNull);

@@ -12,6 +12,7 @@ import '../../../app/design_system/tokens/app_spacing.dart';
 import '../../../app/design_system/widgets/storefront_empty_state.dart';
 import '../../../app/router/app_routes.dart';
 import '../../../core/formatting/clp_currency_formatter.dart';
+import '../../../core/formatting/shop_date_time_formatter.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../delivery_tracking/application/delivery_tracking_controller.dart';
 import '../../delivery_tracking/application/delivery_tracking_providers.dart';
@@ -20,6 +21,7 @@ import '../../delivery_tracking/presentation/delivery_live_map.dart';
 import '../../delivery_tracking/presentation/google_delivery_map_adapter.dart';
 import '../../reviews/presentation/customer_reviews.dart';
 import '../application/customer_order_controller.dart';
+import '../application/customer_order_providers.dart';
 import '../domain/customer_order_failure.dart';
 import '../domain/customer_order_models.dart';
 import 'customer_delivery_tracking_eta.dart';
@@ -915,13 +917,13 @@ class _DeliveryTrackingCard extends StatelessWidget {
   }
 }
 
-class _FulfillmentCard extends StatelessWidget {
+class _FulfillmentCard extends ConsumerWidget {
   const _FulfillmentCard({required this.detail});
 
   final CustomerOrderDetail detail;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final fulfillment = detail.fulfillment;
     return Card(
@@ -971,7 +973,16 @@ class _FulfillmentCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            fulfillment.slotLabel,
+                            ShopDateTimeFormatter.window(
+                              context,
+                              fulfillment.slotStartsAt,
+                              fulfillment.slotEndsAt,
+                              timeZone: detail.timeZone,
+                              now: ref.watch(customerOrderClockProvider)(),
+                              todayLabel: MaterialLocalizations.of(
+                                context,
+                              ).currentDateLabel,
+                            ),
                             style: Theme.of(context).textTheme.labelLarge,
                           ),
                           Text(

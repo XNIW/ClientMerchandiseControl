@@ -1434,6 +1434,13 @@ class AppLocalizationsZh extends AppLocalizations {
       'La capacidad se confirma nuevamente al validar el checkout.';
 
   @override
+  String get checkoutSelectedSlotNotice =>
+      'Horario elegido. Verifica la franja definitiva en la confirmación del pedido.';
+
+  @override
+  String get checkoutSlotName => 'Nombre de la franja';
+
+  @override
   String get checkoutRefreshSlots => 'Actualizar horarios';
 
   @override
@@ -3709,6 +3716,12 @@ class AppLocalizationsZhHans extends AppLocalizationsZh {
 
   @override
   String get checkoutSlotMessage => '验证结账时将再次确认容量。';
+
+  @override
+  String get checkoutSelectedSlotNotice => '已选时段。请在订单确认中查看最终时段。';
+
+  @override
+  String get checkoutSlotName => '时段名称';
 
   @override
   String get checkoutRefreshSlots => '刷新可用时段';

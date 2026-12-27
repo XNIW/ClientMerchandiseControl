@@ -2533,6 +2533,18 @@ abstract class AppLocalizations {
   /// **'La capacidad se confirma nuevamente al validar el checkout.'**
   String get checkoutSlotMessage;
 
+  /// No description provided for @checkoutSelectedSlotNotice.
+  ///
+  /// In es, this message translates to:
+  /// **'Horario elegido. Verifica la franja definitiva en la confirmación del pedido.'**
+  String get checkoutSelectedSlotNotice;
+
+  /// No description provided for @checkoutSlotName.
+  ///
+  /// In es, this message translates to:
+  /// **'Nombre de la franja'**
+  String get checkoutSlotName;
+
   /// No description provided for @checkoutRefreshSlots.
   ///
   /// In es, this message translates to:

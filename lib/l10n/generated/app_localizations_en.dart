@@ -1415,6 +1415,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Capacity is checked again when checkout is validated.';
 
   @override
+  String get checkoutSelectedSlotNotice =>
+      'Selected time. Check the final time in your order confirmation.';
+
+  @override
+  String get checkoutSlotName => 'Slot name';
+
+  @override
   String get checkoutRefreshSlots => 'Refresh time slots';
 
   @override

@@ -415,6 +415,8 @@
   "checkoutPickupPointMessage": "选择此方式可用的公开地点。",
   "checkoutSlotTitle": "可用时段",
   "checkoutSlotMessage": "验证结账时将再次确认容量。",
+  "checkoutSelectedSlotNotice": "已选时段。请在订单确认中查看最终时段。",
+  "checkoutSlotName": "时段名称",
   "checkoutRefreshSlots": "刷新可用时段",
   "checkoutNoSlots": "此选择已无可用时段。",
   "checkoutReviewTitle": "核对您的选择",

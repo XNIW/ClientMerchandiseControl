@@ -8,6 +8,7 @@ import '../../../app/design_system/tokens/app_sizes.dart';
 import '../../../app/design_system/tokens/app_spacing.dart';
 import '../../../app/design_system/widgets/storefront_status_banner.dart';
 import '../../../core/formatting/clp_currency_formatter.dart';
+import '../../../core/formatting/shop_date_time_formatter.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../account/application/customer_account_controller.dart';
 import '../../account/domain/customer_account_failure.dart';
@@ -15,6 +16,7 @@ import '../../account/domain/customer_account_models.dart';
 import '../../account/presentation/customer_account_panel.dart';
 import '../../checkout/application/checkout_providers.dart';
 import '../../checkout/domain/checkout_models.dart';
+import '../../home/application/home_controller.dart';
 import '../application/delivery_context_controller.dart';
 import '../application/delivery_context_providers.dart';
 import '../domain/delivery_address_ports.dart';
@@ -76,6 +78,20 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
         account.status == CustomerAccountStatus.failure ||
         account.status == CustomerAccountStatus.offline;
     final selected = state.context;
+    if (!identical(selected, _displayedContext)) {
+      _displayedContext = selected;
+      if (selected != null) _mode = selected.mode;
+    }
+    final settings =
+        selected?.earliestSlotStartsAt != null &&
+            ref.exists(homeControllerProvider)
+        ? ref.watch(
+            homeControllerProvider.select((value) => value.data?.settings),
+          )
+        : null;
+    final options = _mode == CustomerDeliveryMode.pickup && selected != null
+        ? ref.watch(_pickupOptionsProvider).asData?.value
+        : null;
     ref.listen(deliveryContextIdentityProvider, (previous, next) {
       if (previous?.subjectId != next?.subjectId) {
         _resetScope();
@@ -93,10 +109,6 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
         _scrollController.jumpTo(0);
       }
     });
-    if (!identical(selected, _displayedContext)) {
-      _displayedContext = selected;
-      if (selected != null) _mode = selected.mode;
-    }
     return Scaffold(
       appBar: AppBar(title: Text(l10n.deliveryContextTitle)),
       body: SafeArea(
@@ -154,7 +166,14 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
             ],
             if (selected != null) ...[
               const SizedBox(height: AppSpacing.lg),
-              _CurrentContextCard(contextValue: selected),
+              _CurrentContextCard(
+                contextValue: selected,
+                timeZone: options?.shopSlug == selected.shopSlug
+                    ? options?.timeZone
+                    : settings?.shopSlug == selected.shopSlug
+                    ? settings?.timeZone
+                    : null,
+              ),
             ],
             const SizedBox(height: AppSpacing.lg),
             if (account.failure != null)
@@ -693,7 +712,12 @@ String _accountFailureMessage(
 };
 
 class _CurrentContextCard extends StatelessWidget {
-  const _CurrentContextCard({required this.contextValue});
+  const _CurrentContextCard({
+    required this.contextValue,
+    required this.timeZone,
+  });
+
+  final String? timeZone;
 
   final CustomerDeliveryContext contextValue;
 
@@ -715,9 +739,12 @@ class _CurrentContextCard extends StatelessWidget {
     final formatter = ClpCurrencyFormatter();
     final slot = slotStart == null || slotEnd == null
         ? null
-        : '${MaterialLocalizations.of(context).formatShortDate(slotStart.toLocal())} '
-              '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(slotStart.toLocal()))}'
-              '–${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(slotEnd.toLocal()))}';
+        : ShopDateTimeFormatter.window(
+            context,
+            slotStart,
+            slotEnd,
+            timeZone: timeZone,
+          );
     return Semantics(
       container: true,
       liveRegion: true,

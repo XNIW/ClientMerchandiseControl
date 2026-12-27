@@ -13,6 +13,7 @@ import '../../../app/design_system/widgets/storefront_status_banner.dart';
 import '../../../app/router/app_routes.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/formatting/clp_currency_formatter.dart';
+import '../../../core/formatting/shop_date_time_formatter.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../home/presentation/storefront_product_card.dart';
 import '../../home/application/home_controller.dart';
@@ -195,11 +196,7 @@ class _CartBody extends ConsumerWidget {
                       ref.watch(customerAccountControllerProvider),
                       ref.watch(cartDeliveryContextStateProvider).context,
                     ),
-                    fulfillment: ref
-                        .watch(homeControllerProvider)
-                        .data
-                        ?.settings
-                        .fulfillment,
+                    settings: ref.watch(homeControllerProvider).data?.settings,
                     onClear: onClear,
                   ),
                   const SizedBox(height: AppSpacing.sm),
@@ -353,21 +350,21 @@ class _CartContextHeader extends StatelessWidget {
   const _CartContextHeader({
     required this.contextValue,
     required this.address,
-    required this.fulfillment,
+    required this.settings,
     required this.onClear,
   });
 
   final CustomerDeliveryContext? contextValue;
   final CustomerAddress? address;
-  final StorefrontFulfillment? fulfillment;
+  final StorefrontSettings? settings;
   final VoidCallback? onClear;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final modes = <String>[
-      if (fulfillment?.pickup == true) l10n.checkoutModePickup,
-      if (fulfillment?.delivery == true) l10n.checkoutModeDelivery,
+      if (settings?.fulfillment.pickup == true) l10n.checkoutModePickup,
+      if (settings?.fulfillment.delivery == true) l10n.checkoutModeDelivery,
     ];
     final pickup = contextValue?.mode == CustomerDeliveryMode.pickup;
     final destination = pickup
@@ -391,9 +388,7 @@ class _CartContextHeader extends StatelessWidget {
     final detail = slotStart == null || slotEnd == null
         ? status
         : '$status · '
-              '${MaterialLocalizations.of(context).formatShortDate(slotStart.toLocal())} '
-              '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(slotStart.toLocal()))}'
-              '–${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(slotEnd.toLocal()))}'
+              '${ShopDateTimeFormatter.window(context, slotStart, slotEnd, timeZone: settings?.shopSlug == contextValue?.shopSlug ? settings?.timeZone : null)}'
               '${fee == null ? '' : ' · ${ClpCurrencyFormatter().format(fee)}'}';
     return Card.outlined(
       key: const ValueKey('cart-store-context'),

@@ -729,6 +729,8 @@
   "checkoutPickupPointMessage": "Elige una sede pública disponible para esta modalidad.",
   "checkoutSlotTitle": "Horario disponible",
   "checkoutSlotMessage": "La capacidad se confirma nuevamente al validar el checkout.",
+  "checkoutSelectedSlotNotice": "Horario elegido. Verifica la franja definitiva en la confirmación del pedido.",
+  "checkoutSlotName": "Nombre de la franja",
   "checkoutRefreshSlots": "Actualizar horarios",
   "checkoutNoSlots": "Ya no hay horarios disponibles para esta selección.",
   "checkoutReviewTitle": "Revisa tu selección",

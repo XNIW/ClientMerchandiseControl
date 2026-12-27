@@ -19,6 +19,7 @@ import '../../../core/backend/backend_readiness_state.dart';
 import '../../../core/config/app_config.dart';
 import '../../../core/config/app_environment.dart';
 import '../../../core/formatting/clp_currency_formatter.dart';
+import '../../../core/formatting/shop_date_time_formatter.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../account/application/customer_account_controller.dart';
 import '../../account/domain/customer_account_models.dart';
@@ -104,7 +105,7 @@ class HomeScreen extends ConsumerWidget {
           _StoreContextCard(
             address: selectedAddress,
             delivery: deliveryContextState,
-            fulfillment: homeState.data?.settings.fulfillment,
+            settings: homeState.data?.settings,
           ),
           const SizedBox(height: AppSpacing.md),
           StorefrontSearchLauncher(
@@ -367,19 +368,19 @@ class _StoreContextCard extends StatelessWidget {
   const _StoreContextCard({
     required this.address,
     required this.delivery,
-    required this.fulfillment,
+    required this.settings,
   });
 
   final CustomerAddress? address;
   final DeliveryContextState delivery;
-  final StorefrontFulfillment? fulfillment;
+  final StorefrontSettings? settings;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     final modes = <String>[
-      if (fulfillment?.pickup == true) l10n.checkoutModePickup,
-      if (fulfillment?.delivery == true) l10n.checkoutModeDelivery,
+      if (settings?.fulfillment.pickup == true) l10n.checkoutModePickup,
+      if (settings?.fulfillment.delivery == true) l10n.checkoutModeDelivery,
     ];
     final contextValue = delivery.context;
     final pickup = contextValue?.mode == CustomerDeliveryMode.pickup;
@@ -404,9 +405,7 @@ class _StoreContextCard extends StatelessWidget {
               : l10n.deliveryContextEstimatedFee(
                   ClpCurrencyFormatter().format(fee),
                 )
-        : '${MaterialLocalizations.of(context).formatShortDate(start.toLocal())} '
-              '${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(start.toLocal()))}'
-              '–${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(end.toLocal()))}'
+        : '${ShopDateTimeFormatter.window(context, start, end, timeZone: settings?.shopSlug == contextValue?.shopSlug ? settings?.timeZone : null)}'
               '${fee == null ? '' : ' · ${ClpCurrencyFormatter().format(fee)}'}';
     final card = Card(
       margin: EdgeInsets.zero,
@@ -443,12 +442,7 @@ class _StoreContextCard extends StatelessWidget {
                     ),
                   ),
                   if (detail != null)
-                    Text(
-                      detail,
-                      maxLines: delivery.isFromCache ? null : 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
+                    Text(detail, style: Theme.of(context).textTheme.bodySmall),
                 ],
               ),
             ),

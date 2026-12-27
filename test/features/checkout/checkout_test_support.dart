@@ -19,7 +19,7 @@ const checkoutTestOrder = '57000000-0000-4000-8000-000000000001';
 const checkoutTestOrderCode = 'MC-0123456789ABCDEF0123';
 const checkoutTestAddress = '55000000-0000-4000-8000-000000000001';
 const checkoutTestKey = '56000000-0000-4000-8000-000000000001';
-final checkoutTestNow = DateTime.utc(2026, 8, 3, 3);
+final checkoutTestNow = DateTime.utc(2026, 8, 3, 19);
 
 CustomerCartSnapshot checkoutTestCart({int version = 7}) {
   const line = CartLine(
@@ -156,6 +156,7 @@ final class TestDeliveryContextController extends DeliveryContextController {
 
 StorefrontFulfillmentOptions checkoutTestOptions({
   bool withReservationSlot = false,
+  CheckoutFulfillmentSlot? pickupSlot,
 }) => StorefrontFulfillmentOptions(
   status: FulfillmentOptionsStatus.ok,
   shopSlug: 'storefront-test',
@@ -200,21 +201,22 @@ StorefrontFulfillmentOptions checkoutTestOptions({
         startsAt: checkoutTestNow.add(const Duration(hours: 1)),
         endsAt: checkoutTestNow.add(const Duration(hours: 3)),
       ),
-    CheckoutFulfillmentSlot(
-      id: checkoutTestPickupSlot,
-      mode: CheckoutFulfillmentMode.pickup,
-      pickupPointId: checkoutTestPoint,
-      deliveryZoneId: null,
-      label: 'Hoy 16:00–18:00',
-      startsAt: checkoutTestNow.add(const Duration(hours: 1)),
-      endsAt: checkoutTestNow.add(const Duration(hours: 3)),
-    ),
+    pickupSlot ??
+        CheckoutFulfillmentSlot(
+          id: checkoutTestPickupSlot,
+          mode: CheckoutFulfillmentMode.pickup,
+          pickupPointId: checkoutTestPoint,
+          deliveryZoneId: null,
+          label: 'Retiro en tienda',
+          startsAt: checkoutTestNow.add(const Duration(hours: 1)),
+          endsAt: checkoutTestNow.add(const Duration(hours: 3)),
+        ),
     CheckoutFulfillmentSlot(
       id: checkoutTestDeliverySlot,
       mode: CheckoutFulfillmentMode.delivery,
       pickupPointId: null,
       deliveryZoneId: checkoutTestZone,
-      label: 'Mañana 10:00–12:00',
+      label: 'Despacho a domicilio',
       startsAt: checkoutTestNow.add(const Duration(days: 1)),
       endsAt: checkoutTestNow.add(const Duration(days: 1, hours: 2)),
     ),

@@ -1433,6 +1433,13 @@ class AppLocalizationsIt extends AppLocalizations {
       'La capacità viene verificata di nuovo durante la validazione del checkout.';
 
   @override
+  String get checkoutSelectedSlotNotice =>
+      'Fascia selezionata. Controlla l’orario definitivo nella conferma dell’ordine.';
+
+  @override
+  String get checkoutSlotName => 'Nome della fascia';
+
+  @override
   String get checkoutRefreshSlots => 'Aggiorna fasce orarie';
 
   @override

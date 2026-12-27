@@ -642,7 +642,8 @@ void main() {
           timeZone: 'UTC',
         );
         expect(find.textContaining(expectedUtc), findsOneWidget);
-        expect(find.textContaining(' · UTC'), findsOneWidget);
+        expect(find.textContaining(' · UTC'), findsNWidgets(2));
+        expect(find.text('4 ago 2026 19:00–21:00 · UTC'), findsOneWidget);
         expect(repository.loadOptionsCalls, 0);
         expect(repository.loadPaymentOptionsCalls, 0);
         expect(container.read(checkoutCartStateProvider), same(cartState));
@@ -818,6 +819,50 @@ void main() {
     expect(find.byKey(const ValueKey('checkout-next-mode')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'la fascia usa i due giorni del negozio anche con etichetta errata',
+    (tester) async {
+      final options = checkoutTestOptions(
+        pickupSlot: CheckoutFulfillmentSlot(
+          id: checkoutTestPickupSlot,
+          mode: CheckoutFulfillmentMode.pickup,
+          pickupPointId: checkoutTestPoint,
+          deliveryZoneId: null,
+          label: 'Hoy 16:00–18:00',
+          startsAt: DateTime.utc(2026, 8, 4, 3),
+          endsAt: DateTime.utc(2026, 8, 4, 5),
+        ),
+      );
+      await tester.pumpWidget(
+        buildApp(repository: FakeCheckoutRepository(options: options)),
+      );
+      await tester.pumpAndSettle();
+      Future<void> tap(String key) async {
+        final target = find.byKey(ValueKey(key));
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      for (final key in [
+        'checkout-mode-pickup',
+        'checkout-next-mode',
+        'checkout-next-destination',
+      ]) {
+        await tap(key);
+      }
+      final window = find.textContaining(
+        RegExp(r'3 .*23:00.*4 .*01:00.*America/Santiago'),
+      );
+      expect(window, findsOneWidget);
+      await tap('checkout-slot-$checkoutTestPickupSlot');
+      await tap('checkout-next-slot');
+      expect(window, findsOneWidget);
+      expect(find.text('Hoy 16:00–18:00'), findsNothing);
+    },
+  );
 
   testWidgets(
     'golden checkout review 390x844 es-CL light',

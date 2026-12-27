@@ -1434,6 +1434,13 @@ class AppLocalizationsEs extends AppLocalizations {
       'La capacidad se confirma nuevamente al validar el checkout.';
 
   @override
+  String get checkoutSelectedSlotNotice =>
+      'Horario elegido. Verifica la franja definitiva en la confirmación del pedido.';
+
+  @override
+  String get checkoutSlotName => 'Nombre de la franja';
+
+  @override
   String get checkoutRefreshSlots => 'Actualizar horarios';
 
   @override

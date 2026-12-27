@@ -16,6 +16,7 @@ import '../../account/domain/customer_account_models.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../auth/domain/auth_state.dart';
 import '../application/checkout_controller.dart';
+import '../application/checkout_providers.dart';
 import '../application/checkout_state.dart';
 import '../domain/checkout_failure.dart';
 import '../domain/checkout_models.dart';
@@ -525,13 +526,15 @@ class _SlotStep extends ConsumerWidget {
                       child: RadioListTile<String>(
                         value: slot.id,
                         secondary: const Icon(Icons.schedule_outlined),
-                        title: Text(slot.label),
-                        subtitle: Text(
+                        title: Text(
                           slotWindow(
                             context,
                             slot,
                             timeZone: state.options!.timeZone!,
                           ),
+                        ),
+                        subtitle: Text(
+                          '${l10n.checkoutSlotName} · ${slot.label}',
                         ),
                       ),
                     ),
@@ -707,6 +710,14 @@ class _ConfirmationStep extends StatelessWidget {
                 : Icons.timer_outlined,
           ),
           const SizedBox(height: AppSpacing.md),
+          // La quote identifica la fascia ma non restituisce i due istanti.
+          if (state.selectedSlot case final slot?
+              when slot.id == quote.slotId &&
+                  state.options?.shopSlug == quote.shopSlug) ...[
+            Text(l10n.checkoutSelectedSlotNotice),
+            Text(slotWindow(context, slot, timeZone: state.options!.timeZone)),
+            const SizedBox(height: AppSpacing.md),
+          ],
           if (state.selection.paymentMethod case final method?)
             _PaymentSummary(method: method)
           else
@@ -863,7 +874,21 @@ class _OrderReceipt extends StatelessWidget {
                         Text(fulfillment.recipientPhoneMasked!),
                       if (fulfillment.deliveryInstructions != null)
                         Text(fulfillment.deliveryInstructions!),
-                      Text(fulfillment.slotLabel),
+                      Text(
+                        ShopDateTimeFormatter.window(
+                          context,
+                          fulfillment.slotStartsAt,
+                          fulfillment.slotEndsAt,
+                          timeZone: timeZone,
+                        ),
+                      ),
+                      Wrap(
+                        spacing: AppSpacing.xs,
+                        children: [
+                          Text(l10n.checkoutSlotName),
+                          Text(fulfillment.slotLabel),
+                        ],
+                      ),
                     ],
                   ],
                 ),
@@ -942,15 +967,26 @@ class _PaymentSummary extends StatelessWidget {
   }
 }
 
-class _SelectionSummary extends StatelessWidget {
+class _SelectionSummary extends ConsumerWidget {
   const _SelectionSummary({required this.state});
 
   final CheckoutState state;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final mode = state.selection.mode!;
+    final slot = state.selectedSlot!;
+    final zone = state.options!.timeZone;
+    final absolute = slotWindow(context, slot, timeZone: zone);
+    final summary = ShopDateTimeFormatter.window(
+      context,
+      slot.startsAt,
+      slot.endsAt,
+      timeZone: zone,
+      now: ref.watch(checkoutClockProvider)(),
+      todayLabel: MaterialLocalizations.of(context).currentDateLabel,
+    );
     final destination = mode == CheckoutFulfillmentMode.delivery
         ? '${state.selectedAddress!.label} · ${state.selectedAddress!.commune}'
         : state.selectedPickupPoint!.name;
@@ -968,7 +1004,11 @@ class _SelectionSummary extends StatelessWidget {
             const SizedBox(height: AppSpacing.xs),
             Text(destination),
             const SizedBox(height: AppSpacing.xs),
-            Text(state.selectedSlot!.label),
+            Tooltip(
+              message: absolute,
+              excludeFromSemantics: true,
+              child: Text(summary, semanticsLabel: absolute),
+            ),
           ],
         ),
       ),
@@ -1319,21 +1359,13 @@ String checkoutChangeMessage(
 String slotWindow(
   BuildContext context,
   CheckoutFulfillmentSlot slot, {
-  required String timeZone,
-}) {
-  final localizations = MaterialLocalizations.of(context);
-  final start = ShopDateTimeFormatter.inTimeZone(
-    slot.startsAt,
-    timeZone: timeZone,
-  );
-  final end = ShopDateTimeFormatter.inTimeZone(slot.endsAt, timeZone: timeZone);
-  final date = localizations.formatMediumDate(start);
-  final startTime = localizations.formatTimeOfDay(
-    TimeOfDay.fromDateTime(start),
-  );
-  final endTime = localizations.formatTimeOfDay(TimeOfDay.fromDateTime(end));
-  return '$date · $startTime–$endTime · $timeZone';
-}
+  required String? timeZone,
+}) => ShopDateTimeFormatter.window(
+  context,
+  slot.startsAt,
+  slot.endsAt,
+  timeZone: timeZone,
+);
 
 String _durationLabel(int seconds) {
   final minutes = seconds ~/ 60;

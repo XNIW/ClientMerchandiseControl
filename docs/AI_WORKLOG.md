@@ -1,5 +1,15 @@
 # AI worklog
 
+## 2026-12-27 — TASK-054, schema 140F e acquisto con promozione
+
+Da `2c7a30f3`, snapshot TEST in sola lettura, replay mirato su replica
+effimera e confronto con stack canonico. Nuovo ingresso autenticato protetto,
+fasce rifiutate, immagini WebP di Admin, rilettura della versione indirizzo,
+ricerca offline e consenso al riordino. Dieci casi con promozione e tre
+varianti Storage su server locale. [Matrice, prove e
+limiti](TASKS/EVIDENCE/TASK-054/riconciliazione-test-2026-12-27.md).
+Il progetto resta ACTIVE, TASK-054 BLOCKED in REVIEW.
+
 ## 2026-12-27 — TASK-054, recupero ordine e server locale
 
 - Base `9eb302c4`. Dieci acquisti su Android e iOS con server locale e

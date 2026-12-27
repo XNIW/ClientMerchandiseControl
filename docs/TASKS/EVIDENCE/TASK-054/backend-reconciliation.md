@@ -1,5 +1,14 @@
 # Contratti e riconciliazione backend
 
+## Aggiornamento del 27 dicembre 2026 dopo TASK-140F
+
+Per la procedura vigente usare [delta, prove e condizioni di arresto](riconciliazione-test-2026-12-27.md).
+Le istruzioni di applicazione integrale precedenti sono storiche. Si fermano
+su una relazione già esistente. Su TEST le sorgenti di 140F risultano
+registrate, mancano 25 RPC su 57, 1 indice e 4 revisioni canoniche.
+Il mandato attuale copre la riconciliazione controllata. Finestra, prova di
+recupero, accessi operativi e decisione sul registro restano da qualificare.
+
 ## Osservazione remota, sola lettura
 
 Target riconfermato: `merchandisecontrol-dev`, ref `jpgoimipbothfgkokyvm`,

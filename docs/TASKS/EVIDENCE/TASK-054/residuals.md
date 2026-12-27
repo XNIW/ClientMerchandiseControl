@@ -1,5 +1,13 @@
 # TASK-054 — Registro unico dei residui operativi
 
+## Riconciliazione del 27 dicembre dopo 140F
+
+[Matrice corrente e azioni residue](riconciliazione-test-2026-12-27.md).
+Prima dipendenza per l'acquisto TEST, preventivo v2 mancante. In replica
+57 RPC e 2 indici conformi, ma solo 13/17 versioni canoniche. Non registrare
+revisioni mai applicate. Restano distinti il gate readonly, il negozio
+acquistabile, le identità OAuth, i provider e la distribuzione.
+
 ## Stato del 27 dicembre 2026
 
 [Percorsi, conteggi e ripresa](verifica-client-2026-12-27.md).

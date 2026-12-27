@@ -1,5 +1,8 @@
 # TASK-054 — Acceptance operativa, revisione R
 
+Per l'ultima verifica R01–R30 vedere la [matrice dopo TASK-140F](riconciliazione-test-2026-12-27.md).
+I risultati dello stack isolato e del TEST condiviso sono separati.
+
 Nuova revisione autorizzata dal mandato successivo del 2026-09-28. Non ricostruisce né certifica retroattivamente E2E-01…25: la loro provenance assente e lo stato storico BLOCKED restano nel task. Fonti: TASK-050–053, CA del nuovo emendamento TASK-054, test Client/Admin indicati. La ricerca mirata già registrata non è stata ripetuta. Questa matrice deve essere approvata dai reviewer prima del closeout.
 
 ## Verifica del 27 dicembre 2026

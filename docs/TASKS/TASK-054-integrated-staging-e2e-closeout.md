@@ -2595,3 +2595,26 @@ e pulizia del runner. Re-review APPROVED sui relativi diff, incluso il
 catalogo di `84e90df`. Nessun P0/P1/P2 residuo rilevato nel perimetro di
 codice esaminato. Review integrata BLOCKED sui gate R ancora aperti. Il
 task rimane in REVIEW e il progetto ACTIVE.
+
+## Estensione del mandato del 27 dicembre 2026
+
+L'utente autorizza anche le quattro revisioni mancanti e le sole dipendenze
+necessarie su merchandisecontrol-dev, con accessi approvati, recuperabilità,
+review e finestra coordinata. Sono autorizzate le fixture sintetiche TEST.
+Restano esclusi produzione, operazioni fiscali e pagamenti reali.
+
+## FIX TEST e 140F — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+[Verifica e ripresa](EVIDENCE/TASK-054/riconciliazione-test-2026-12-27.md).
+Riprodotto il conflitto, provata la correzione in replica con dati sintetici
+e predisposto il pacchetto per il responsabile backend. Risolti i blocchi
+sulle immagini Admin, il rinnovo delle fasce e la conferma di riordino.
+Risolti anche il conflitto di versione dopo la scelta dell'indirizzo e
+l'ordinamento temporaneo della ricerca in cache. Il pilota OAuth è separato
+dal server isolato e preserva il retry della revoca. Nessuna modifica condivisa.
+
+## Re-review TEST e 140F — CODEX_REVIEW_BLOCKED
+
+Review tecniche distinte e re-review sui fix. I gate TEST rimangono
+obbligatori. La prova in replica non soddisfa il registro delle 17 revisioni
+né attesta il servizio readonly. Non viene assegnato DONE.

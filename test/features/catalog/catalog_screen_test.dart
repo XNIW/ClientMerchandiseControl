@@ -1134,6 +1134,7 @@ void registerNativeCatalogJourney() {
 
       await wait(() => find.text('Producto 1').evaluate().isNotEmpty);
       final first = clock.elapsedMilliseconds;
+      debugPrint('CATALOG_VOLUME_START pass=$pass first_ms=$first');
       await tester.pumpAndSettle();
       final container = ProviderScope.containerOf(
         tester.element(find.byType(CatalogScreen)),
@@ -1149,6 +1150,9 @@ void registerNativeCatalogJourney() {
               page * 24,
         );
         await tester.pumpAndSettle();
+        debugPrint(
+          'CATALOG_VOLUME_PAGE page=$page calls=${repository.catalogCalls.length} after=${tester.widget<CustomScrollView>(scroll).controller!.position.extentAfter}',
+        );
       }
       final card = find.byKey(ValueKey('open-product-${_product(97).id}'));
       await tester.ensureVisible(card);

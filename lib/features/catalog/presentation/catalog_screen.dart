@@ -32,6 +32,7 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
   final FocusNode _searchFocusNode = FocusNode();
   final Map<String?, double> _categoryOffsets = {};
   var _filtersExpanded = false;
+  bool _checkingEnd = false;
 
   @override
   void initState() {
@@ -60,11 +61,27 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
   }
 
   void _requestNextPageNearEnd() {
-    if (!_scrollController.hasClients ||
+    if (_checkingEnd ||
+        !_scrollController.hasClients ||
         _scrollController.position.extentAfter > 480) {
       return;
     }
-    unawaited(ref.read(catalogControllerProvider.notifier).loadMore());
+    final catalog = ref.read(catalogControllerProvider);
+    if (!catalog.canLoadMore) return;
+    // Durante il rimbalzo iOS può notificare il vecchio fondo dopo che il
+    // controller ha ricevuto la pagina ma prima del layout delle nuove righe.
+    _checkingEnd = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkingEnd = false;
+      if (!mounted || !_scrollController.hasClients) return;
+      final position = _scrollController.position;
+      if (position.extentAfter > 480 ||
+          position.outOfRange ||
+          !identical(ref.read(catalogControllerProvider), catalog)) {
+        return;
+      }
+      unawaited(ref.read(catalogControllerProvider.notifier).loadMore());
+    });
   }
 
   Future<void> _selectCategory(String? categorySlug) async {

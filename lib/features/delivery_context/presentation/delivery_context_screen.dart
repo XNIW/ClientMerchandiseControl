@@ -72,6 +72,9 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
     final l10n = AppLocalizations.of(context);
     final state = ref.watch(deliveryContextControllerProvider);
     final account = ref.watch(customerAccountControllerProvider);
+    final loadFailed =
+        account.status == CustomerAccountStatus.failure ||
+        account.status == CustomerAccountStatus.offline;
     final selected = state.context;
     ref.listen(deliveryContextIdentityProvider, (previous, next) {
       if (previous?.subjectId != next?.subjectId) {
@@ -158,13 +161,19 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
               Padding(
                 key: const ValueKey('delivery-account-failure'),
                 padding: const EdgeInsets.only(bottom: AppSpacing.md),
-                child: _StatusBanner(
+                child: StorefrontStatusBanner(
                   icon: Icons.error_outline,
                   message: _accountFailureMessage(l10n, account.failure!),
+                  actionLabel: loadFailed ? l10n.deliveryContextRetry : null,
+                  onAction: loadFailed
+                      ? ref
+                            .read(customerAccountControllerProvider.notifier)
+                            .refresh
+                      : null,
                 ),
               ),
             if (_mode == CustomerDeliveryMode.delivery)
-              _deliverySections(state, account.snapshot?.addresses ?? const [])
+              _deliverySections(state, account)
             else
               _pickupSection(state),
             if (state.isMutating) ...[
@@ -184,8 +193,9 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
 
   Widget _deliverySections(
     DeliveryContextState state,
-    List<CustomerAddress> addresses,
+    CustomerAccountState account,
   ) {
+    final addresses = account.snapshot?.addresses ?? const <CustomerAddress>[];
     final l10n = AppLocalizations.of(context);
     final searchPort = ref.watch(addressSearchPortProvider);
     final authenticated = state.authenticated;
@@ -285,7 +295,8 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
               ),
             ],
           ),
-          if (addresses.isEmpty)
+          if (addresses.isEmpty &&
+              account.status == CustomerAccountStatus.ready)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
               child: Text(l10n.customerAddressesEmptyMessage),

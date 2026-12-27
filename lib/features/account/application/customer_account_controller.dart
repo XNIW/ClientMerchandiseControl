@@ -173,6 +173,18 @@ final class CustomerAccountController extends Notifier<CustomerAccountState> {
 
   Future<void> refresh() => _restartLoad(preserveData: true);
 
+  /// La selezione aggiorna last_selected_at e incrementa la versione lato
+  /// server. Una lettura già in corso può essere precedente a quel commit.
+  Future<void> refreshAfterAddressSelection(String owner) async {
+    final generation = _generation;
+    if (!_isCurrent(owner, generation)) return;
+    final active = _operation;
+    if (active != null) await active;
+    if (!_isCurrent(owner, generation)) return;
+    // Anche se la lettura fallisce, la vecchia versione non è più editabile.
+    await _startLoad(++_generation, discardPrevious: true);
+  }
+
   Future<void> saveProfile(CustomerProfileDraft draft) {
     final snapshot = _lastState?.snapshot;
     return _mutate(
@@ -461,13 +473,17 @@ final class CustomerAccountController extends Notifier<CustomerAccountState> {
     await _startLoad(generation);
   }
 
-  Future<void> _startLoad(int generation, {bool preserveData = false}) {
+  Future<void> _startLoad(
+    int generation, {
+    bool preserveData = false,
+    bool discardPrevious = false,
+  }) {
     return _serialize(() async {
       final subjectId = _subjectId;
       if (subjectId == null) {
         return;
       }
-      final previous = _lastState?.snapshot;
+      final previous = discardPrevious ? null : _lastState?.snapshot;
       _publish(
         preserveData && previous != null
             ? _lastState!.copyWith(isMutating: true, failure: null)

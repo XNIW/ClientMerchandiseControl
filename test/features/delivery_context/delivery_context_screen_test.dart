@@ -27,6 +27,104 @@ import '../../support/commerce_surface_fixtures.dart';
 
 void registerDeliveryChoiceTests() {
   testWidgets(
+    'un errore di lettura non equivale a zero indirizzi e si può riprovare',
+    (tester) async {
+      final fixture = Task054VisualFixtures();
+      fixture.account.addresses = [testCustomerAddress()];
+      fixture.account.loadError = const CustomerAccountRepositoryException(
+        CustomerAccountFailureKind.unavailable,
+      );
+      await _pumpAddressApp(tester, fixture);
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(DeliveryContextScreen)),
+      );
+      expect(find.text(l10n.customerAddressesEmptyMessage), findsNothing);
+      final retry = find.descendant(
+        of: find.byKey(const ValueKey('delivery-account-failure')),
+        matching: find.text(l10n.deliveryContextRetry),
+      );
+      final reads = fixture.account.loadCalls;
+      fixture.account.loadError = null;
+      await tester.ensureVisible(retry);
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(fixture.account.loadCalls, reads + 1);
+      expect(
+        find.byKey(const ValueKey('delivery-account-failure')),
+        findsNothing,
+      );
+      expect(find.byIcon(Icons.edit_outlined), findsOneWidget);
+      expect(fixture.account.addressCreates, isEmpty);
+      expect(fixture.account.addressUpdates, isEmpty);
+    },
+  );
+
+  for (final scenario in ['normale', 'lettura fallita', 'risposta persa']) {
+    testWidgets(
+      'dopo la scelta modifica con la versione aggiornata, $scenario',
+      (tester) async {
+        final fixture = Task054VisualFixtures();
+        fixture.account.addresses = [testCustomerAddress(version: 7)];
+        final delivery = _RecordedDelivery(fixture.delivery)
+          ..loseResponse = scenario == 'risposta persa'
+          ..onAddressSelected = () {
+            if (scenario == 'lettura fallita') {
+              fixture.account.loadError =
+                  const CustomerAccountRepositoryException(
+                    CustomerAccountFailureKind.unavailable,
+                  );
+            }
+            // Il trigger di last_selected_at modifica anche la versione.
+            fixture.account.addresses = [testCustomerAddress(version: 8)];
+          };
+        await _pumpAddressApp(
+          tester,
+          fixture,
+          overrides: [
+            deliveryContextRepositoryProvider.overrideWithValue(delivery),
+          ],
+        );
+        final card = find.ancestor(
+          of: find.byIcon(Icons.edit_outlined),
+          matching: find.byType(Card),
+        );
+        final choose = find.descendant(
+          of: card,
+          matching: find.byType(FilledButton),
+        );
+        await Scrollable.ensureVisible(tester.element(choose), alignment: 0.5);
+        await tester.pumpAndSettle();
+        await tester.tap(choose);
+        await tester.pumpAndSettle();
+        expect(delivery.selectCalls, 1);
+        if (scenario != 'normale') {
+          final l10n = AppLocalizations.of(
+            tester.element(find.byType(DeliveryContextScreen)),
+          );
+          if (scenario == 'lettura fallita') {
+            expect(find.byIcon(Icons.edit_outlined), findsNothing);
+            expect(find.text(l10n.customerAddressesEmptyMessage), findsNothing);
+            fixture.account.loadError = null;
+          }
+          final retry = find.text(l10n.deliveryContextRetry);
+          await Scrollable.ensureVisible(tester.element(retry), alignment: 0.5);
+          await tester.pumpAndSettle();
+          await tester.tap(retry);
+          await tester.pumpAndSettle();
+          expect(fixture.account.addressUpdates, isEmpty);
+        }
+        await _openDeliveryAddress(tester, 'edit');
+        await _fillDeliveryDraft(tester, 'edit');
+        await tester.tap(find.byKey(const ValueKey('customer-address-submit')));
+        await tester.pumpAndSettle();
+        expect(fixture.account.addressUpdates.single.expectedVersion, 8);
+        expect(fixture.account.addresses.single.version, 9);
+        expect(delivery.selectCalls, 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+  testWidgets(
     'alla riapertura una destinazione in cache richiede conferma del servizio',
     (tester) async {
       final fixture = Task054VisualFixtures();
@@ -720,6 +818,8 @@ AuthenticatedCustomer _addressIdentity({
 
 class _RecordedDelivery implements DeliveryContextRepository {
   _RecordedDelivery(this.delegate);
+  VoidCallback? onAddressSelected;
+  bool loseResponse = false;
   final Task054DeliveryRepository delegate;
   int readCalls = 0;
   Future<DeliveryContextFailureKind>? firstReadFailure;
@@ -732,6 +832,11 @@ class _RecordedDelivery implements DeliveryContextRepository {
     final failure = firstReadFailure;
     if (readCalls == 1 && failure != null) {
       throw DeliveryContextRepositoryException(await failure);
+    }
+    if (loseResponse && selectCalls > 0) {
+      // Il commit diventa visibile soltanto alla riconciliazione.
+      onAddressSelected?.call();
+      onAddressSelected = null;
     }
     return delegate.read(shopSlug: shopSlug);
   }
@@ -763,13 +868,20 @@ class _RecordedDelivery implements DeliveryContextRepository {
     if (selectFailure case final failure?) {
       throw DeliveryContextRepositoryException(failure);
     }
-    return delegate.select(
+    if (addressId != null && !loseResponse) onAddressSelected?.call();
+    final value = await delegate.select(
       shopSlug: shopSlug,
       mode: mode,
       expectedVersion: expectedVersion,
       addressId: addressId,
       pickupPointId: pickupPointId,
     );
+    if (loseResponse) {
+      throw const DeliveryContextRepositoryException(
+        DeliveryContextFailureKind.timeout,
+      );
+    }
+    return value;
   }
 }
 

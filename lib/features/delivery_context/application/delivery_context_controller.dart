@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/config/app_config.dart';
+import '../../account/application/customer_account_controller.dart';
 import '../../auth/application/auth_controller.dart';
 import '../../auth/domain/auth_state.dart';
 import '../domain/delivery_context_models.dart';
@@ -182,6 +183,16 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
     }
   }
 
+  Future<void> _refreshSelectedAddress(String owner) async {
+    if (_pendingSelection?.addressId == null ||
+        !ref.exists(customerAccountControllerProvider)) {
+      return;
+    }
+    await ref
+        .read(customerAccountControllerProvider.notifier)
+        .refreshAfterAddressSelection(owner);
+  }
+
   Future<void> _load(int generation) async {
     final owner = _owner;
     final shopSlug = _shopSlug;
@@ -214,6 +225,12 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
         await _cacheConfirmed(owner, remote, generation);
       }
       if (!_current(owner, shopSlug, generation)) return;
+      // Anche una select rimasta senza risposta può avere aggiornato
+      // last_selected_at. A questo punto il server ne conferma l'esito.
+      if (_pendingSelection?.addressId != null) {
+        await _refreshSelectedAddress(owner);
+        if (!_current(owner, shopSlug, generation)) return;
+      }
       _pendingSelection = null;
       _pendingVersion = null;
       state = DeliveryContextState(
@@ -312,6 +329,7 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
       pickupPointId: pickupPointId,
     );
     final changingDestination = !_matchesSelection(state.context);
+    var sent = false;
     state = const DeliveryContextState(
       status: DeliveryContextViewStatus.loading,
       authenticated: true,
@@ -329,6 +347,7 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
           );
         }
       }
+      sent = true;
       final selected = await ref
           .read(deliveryContextRepositoryProvider)
           .select(
@@ -346,6 +365,10 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
       }
       await _cacheConfirmed(owner, selected, generation);
       if (!_current(owner, shopSlug, generation)) return false;
+      if (addressId != null) {
+        await _refreshSelectedAddress(owner);
+        if (!_current(owner, shopSlug, generation)) return false;
+      }
       _pendingSelection = null;
       _pendingVersion = null;
       state = DeliveryContextState(
@@ -355,6 +378,11 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
       );
       return true;
     } on DeliveryContextRepositoryException catch (error) {
+      if (sent && addressId != null && _current(owner, shopSlug, generation)) {
+        // Prima della riconciliazione non riaprire un editor sulla versione
+        // precedente, nemmeno se il trasporto ha perso la risposta.
+        await _refreshSelectedAddress(owner);
+      }
       final current = await _recordMutationFailure(
         error,
         owner,

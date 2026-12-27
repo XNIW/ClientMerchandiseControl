@@ -25,7 +25,11 @@ class CheckoutPaymentScreen extends ConsumerWidget {
     final l10n = AppLocalizations.of(context);
     final state = ref.watch(checkoutControllerProvider);
     ref.listen<CheckoutState>(checkoutControllerProvider, (previous, next) {
-      if (previous?.order == null && next.order != null) {
+      if ((previous?.order == null && next.order != null) ||
+          (next.status == CheckoutViewStatus.ready &&
+              next.step == CheckoutStep.slot &&
+              next.quote == null &&
+              !next.hasPendingRetry)) {
         scheduleMicrotask(() {
           if (context.mounted) context.go(AppRoutes.checkoutLocation);
         });

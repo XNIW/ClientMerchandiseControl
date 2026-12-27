@@ -386,17 +386,19 @@ final class CheckoutController extends Notifier<CheckoutState> {
         await _loadReceipt(++_generation, cart: null, preflightOnly: true);
         return;
       }
+      // Lo stato di errore non contiene indirizzi. Ripartire dai provider
+      // osservati per questa sessione evita di azzerare il draft al retry.
+      final delivery = ref.read(checkoutDeliveryContextStateProvider);
       await _load(
         ++_generation,
         cart: cart,
-        addresses: state.addresses,
-        deliveryContext: state.deliveryContext,
+        addresses: account.snapshot?.addresses ?? const [],
+        deliveryContext: delivery.context,
         restoreNotice: false,
         checkoutContextReady:
-            ref.read(checkoutAccountStateProvider).snapshot != null &&
-            !(ref.read(checkoutDeliveryContextStateProvider).status ==
-                    DeliveryContextViewStatus.loading &&
-                ref.read(checkoutDeliveryContextStateProvider).context == null),
+            account.snapshot != null &&
+            !(delivery.status == DeliveryContextViewStatus.loading &&
+                delivery.context == null),
       );
     });
   }
@@ -834,6 +836,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
     required CustomerDeliveryContext? deliveryContext,
     required bool restoreNotice,
     bool checkoutContextReady = true,
+    bool slotRejected = false,
   }) async {
     final owner = _ownerSubjectId;
     final shop = _shopSlug;
@@ -990,7 +993,9 @@ final class CheckoutController extends Notifier<CheckoutState> {
         deliveryContext: deliveryContext,
         quote: quote,
         pendingOperation: pendingOperation,
-        failureKind: restoreFailure,
+        failureKind:
+            restoreFailure ??
+            (slotRejected ? CheckoutFailureKind.slotUnavailable : null),
         notice: restoreNotice && draft != null
             ? CheckoutNoticeKind.restored
             : null,
@@ -1459,6 +1464,9 @@ final class CheckoutController extends Notifier<CheckoutState> {
       return;
     }
     final failure = _failureForOrder(response.status);
+    if (failure == CheckoutFailureKind.slotUnavailable) {
+      return _handleUnavailableSlot(context);
+    }
     // Il replay precede il caricamento delle opzioni. In caso di rifiuto
     // il cliente può ricaricare il flusso o tornare al catalogo.
     final next = state.copyWith(
@@ -1470,7 +1478,6 @@ final class CheckoutController extends Notifier<CheckoutState> {
         CheckoutFailureKind.staleCart ||
         CheckoutFailureKind.cartUnavailable ||
         CheckoutFailureKind.invalidAddress ||
-        CheckoutFailureKind.slotUnavailable ||
         CheckoutFailureKind.unsupportedZone ||
         CheckoutFailureKind.notFound => null,
         _ => state.quote,
@@ -1495,6 +1502,9 @@ final class CheckoutController extends Notifier<CheckoutState> {
   }) async {
     if (!_isCurrentContext(context)) return;
     final failure = _failureFor(response.status);
+    if (failure == CheckoutFailureKind.slotUnavailable) {
+      return _handleUnavailableSlot(context);
+    }
     final next = state.copyWith(
       quote: quote,
       pendingOperation: null,
@@ -1508,6 +1518,39 @@ final class CheckoutController extends Notifier<CheckoutState> {
     } else if (response.status == CheckoutRemoteStatus.staleContext) {
       await ref.read(deliveryContextControllerProvider.notifier).refresh();
     }
+  }
+
+  // Solo un rifiuto esplicito del server chiude il tentativo. Il draft deve
+  // perdere fascia e preventivo anche se la rilettura successiva fallisce.
+  Future<void> _handleUnavailableSlot(_CheckoutContext context) async {
+    final cart = state.cart;
+    final reload = cart != null && state.options != null;
+    final cleared = state.copyWith(
+      status: reload ? CheckoutViewStatus.loading : CheckoutViewStatus.failure,
+      step: CheckoutStep.slot,
+      selection: state.selection.copyWith(clearSlot: true),
+      quote: null,
+      order: null,
+      pendingOperation: null,
+      failureKind: CheckoutFailureKind.slotUnavailable,
+      isBusy: false,
+    );
+    if (!await _persist(cleared, context: context, hideOrderOnFailure: true)) {
+      return;
+    }
+    if (!_isCurrentContext(context)) return;
+    if (!reload) {
+      _publish(cleared);
+      return;
+    }
+    await _load(
+      ++_generation,
+      cart: cart,
+      addresses: cleared.addresses,
+      deliveryContext: cleared.deliveryContext,
+      restoreNotice: false,
+      slotRejected: true,
+    );
   }
 
   Future<void> _replaceDraftState(CheckoutState next) async {

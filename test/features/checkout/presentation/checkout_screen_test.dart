@@ -174,6 +174,128 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final offline in [false, true]) {
+    for (final stage in ['preventivo', 'conferma', 'ordine']) {
+      testWidgets(
+        'fascia rifiutata in $stage, offline=$offline, torna alla scelta e conserva il ritiro',
+        (tester) async {
+          final repository = FakeCheckoutRepository()
+            ..createOutcomes.add(
+              stage == 'preventivo'
+                  ? checkoutTestResponse(
+                      status: CheckoutRemoteStatus.slotUnavailable,
+                    )
+                  : checkoutTestResponse(quote: checkoutTestQuoteSnapshot()),
+            )
+            ..confirmOutcomes.add(
+              stage == 'conferma'
+                  ? checkoutTestResponse(
+                      status: CheckoutRemoteStatus.slotUnavailable,
+                    )
+                  : checkoutTestResponse(
+                      status: CheckoutRemoteStatus.confirmed,
+                      quote: checkoutTestQuoteSnapshot(
+                        status: CheckoutQuoteStatus.confirmed,
+                      ),
+                    ),
+            )
+            ..orderOutcomes.add(
+              checkoutTestOrderResponse(
+                status: CheckoutOrderRemoteStatus.slotUnavailable,
+              ),
+            );
+          final draft = MemoryCheckoutDraftStore();
+          await tester.pumpWidget(
+            buildApp(repository: repository, draftStore: draft),
+          );
+          await tester.pumpAndSettle();
+          Future<void> tap(String key) async {
+            final target = find.byKey(ValueKey(key));
+            await tester.ensureVisible(target);
+            await tester.pumpAndSettle();
+            await tester.tap(target);
+            await tester.pumpAndSettle();
+          }
+
+          for (final key in [
+            'checkout-mode-pickup',
+            'checkout-next-mode',
+            'checkout-next-destination',
+            'checkout-slot-$checkoutTestPickupSlot',
+            'checkout-next-slot',
+            'checkout-payment-payAtPickup',
+          ]) {
+            await tap(key);
+          }
+          final first = repository.options;
+          repository.options = StorefrontFulfillmentOptions(
+            status: first.status,
+            shopSlug: first.shopSlug,
+            currencyCode: first.currencyCode,
+            timeZone: first.timeZone,
+            modes: first.modes,
+            pickupPoints: first.pickupPoints,
+            deliveryZones: first.deliveryZones,
+            slots: [],
+            serverTime: first.serverTime,
+          );
+          if (offline) {
+            repository.optionsError = const CheckoutRepositoryException(
+              CheckoutFailureKind.offline,
+            );
+          }
+          await tap('checkout-create-quote');
+          if (stage != 'preventivo') await tap('checkout-confirm-quote');
+          if (stage == 'ordine') {
+            await tap('checkout-open-payment');
+            await tap('payment-confirm-order');
+          }
+          if (offline) {
+            repository.optionsError = null;
+            await tap('checkout-failure-action');
+          }
+          final saved = await draft.read(
+            ownerSubjectId: checkoutTestOwner,
+            shopSlug: 'storefront-test',
+          );
+          expect(saved!.step, CheckoutStep.slot);
+          expect(saved.selection.slotId, isNull);
+          expect(saved.selection.pickupPointId, checkoutTestPoint);
+          expect(saved.pendingOperation, isNull);
+          expect(saved.quoteId, isNull);
+          expect(
+            find.byKey(const ValueKey('checkout-slot-$checkoutTestPickupSlot')),
+            findsNothing,
+          );
+          final refresh = find.text('Actualizar horarios');
+          expect(refresh, findsOneWidget);
+          repository.options = first;
+          await tester.ensureVisible(refresh);
+          await tester.pumpAndSettle();
+          if (offline) {
+            repository.optionsError = const CheckoutRepositoryException(
+              CheckoutFailureKind.offline,
+            );
+          }
+          await tester.tap(refresh);
+          await tester.pumpAndSettle();
+          if (offline) {
+            repository.optionsError = null;
+            await tap('checkout-failure-action');
+          }
+          expect(
+            find.byKey(const ValueKey('checkout-slot-$checkoutTestPickupSlot')),
+            findsOneWidget,
+          );
+          expect(repository.createRequests, hasLength(1));
+          expect(
+            repository.orderRequests,
+            hasLength(stage == 'ordine' ? 1 : 0),
+          );
+        },
+      );
+    }
+  }
   testWidgets('la prenotazione non eredita il costo della consegna', (
     tester,
   ) async {

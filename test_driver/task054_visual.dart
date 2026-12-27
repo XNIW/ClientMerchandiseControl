@@ -33,11 +33,15 @@ Future<void> main() async {
   var driverClosed = false;
   StreamSubscription<dynamic>? osFrames;
   final osJobs = <Future<void>>{};
+  var acknowledgementFailed = false;
 
-  Future<void> settleOsJobs() async {
+  Future<void> settleOsJobs({bool verify = true}) async {
     await osFrames?.cancel();
     osFrames = null;
     await Future.wait(osJobs.toList());
+    if (verify && acknowledgementFailed) {
+      throw StateError('FAIL: ACK OS incompleto');
+    }
   }
 
   try {
@@ -111,19 +115,21 @@ Future<void> main() async {
           }
         },
         acknowledge: (parameters) async {
-          await service
+          final response = await service
               .callServiceExtension(
                 osFrameAckExtension,
                 isolateId: isolate,
                 args: parameters,
               )
               .timeout(const Duration(seconds: 5));
+          requireOsFrameAck(response.json);
         },
       );
       Future<void> handleRequest(Map<dynamic, dynamic>? request) async {
         try {
           await host.handle(request);
         } on Object catch (error) {
+          acknowledgementFailed = true;
           stderr.writeln('FAIL: OS frame acknowledgement ${error.runtimeType}');
         }
       }
@@ -196,7 +202,7 @@ Future<void> main() async {
       },
     );
   } finally {
-    await settleOsJobs();
+    await settleOsJobs(verify: false);
     if (!driverClosed) {
       try {
         await driver.close().timeout(const Duration(seconds: 5));

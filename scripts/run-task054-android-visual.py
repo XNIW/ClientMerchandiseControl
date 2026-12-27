@@ -688,7 +688,11 @@ class AndroidVisualRunner:
                 raise Failure(self.phase, 1, 'ricevuta OS non valida') from error
             if (not isinstance(receipt, dict) or image.is_symlink() or metadata.is_symlink() or
                     receipt.get('gitHead') != self.revision or receipt.get('marker') != name or
+                    receipt.get('platform') != 'android' or receipt.get('source') != 'os_display' or
                     receipt.get('frame_status') != 'PASS' or receipt.get('cleanup_status') != 'PASS' or
+                    receipt.get('probe_status') != 'PASS' or receipt.get('failed_phase') is not None or
+                    type(receipt.get('exit_code')) is not int or receipt['exit_code'] != 0 or
+                    any(type(receipt.get(flag)) is not bool for flag in ('mInputShown', 'mIsInputViewShown')) or
                     receipt.get('frame_sha256') != hashlib.sha256(image.read_bytes()).hexdigest()):
                 raise Failure(self.phase, 1, 'cattura OS non corrispondente alla ricevuta')
         self.os_capture_count = len(names)
@@ -703,6 +707,20 @@ class AndroidVisualRunner:
         self.phase = 'capture-retry-identity'
         if self.installed_fixture is None or self.visual_vm_pid is None or self.visual_vm_pid <= 0:
             raise Failure(self.phase, 2, 'identità originale della fixture assente')
+        # Una chiusura prematura di shell_v2 può lasciare temporaneamente
+        # offline lo stesso seriale. Nessun restart ADB, cambio device o
+        # proroga: la nuova attestazione consuma il budget originale del tar.
+        while True:
+            if self.emulator.poll() is not None:
+                raise Failure(self.phase, 2, 'emulatore terminato prima del recupero')
+            code, state = self.command([str(adb), '-s', self.serial, 'get-state'],
+                min(3, self.transfer_time_remaining(deadline)), check=False)
+            if code == 0 and state == 'device':
+                break
+            if state not in ('offline', 'error: device offline', 'adb: error: device offline'):
+                raise Failure(self.phase, 2, 'stato ADB non attestabile')
+            print('ADB offline dopo archivio parziale, attendo lo stesso seriale', flush=True)
+            time.sleep(min(0.5, self.transfer_time_remaining(deadline)))
         self.verify_owned_device(adb, min(10, self.transfer_time_remaining(deadline)))
         original_fixture = self.installed_fixture
         try:
@@ -908,7 +926,7 @@ class AndroidVisualRunner:
             print(f'FAIL: {self.phase} {type(error).__name__}', flush=True)
         finally:
             try:
-                if (code and failed_phase == 'native-fixture-capture' and
+                if (code and (failed_phase == 'native-fixture-capture' or self.capture_archive_attempts) and
                         self.emulator is not None):
                     # Osservazione non bloccante prima dei segnali di cleanup:
                     # non identifica la causa né modifica il risultato primario.

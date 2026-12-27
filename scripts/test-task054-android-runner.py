@@ -126,6 +126,13 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                     output = 'a' * 40
                 elif 'get-state' in arguments:
                     output = 'device'
+                    if transfer_outputs and phase == 'capture-retry-identity':
+                        if archive_fault == 'retry-offline' and offset == 19:
+                            child.returncode, output, offset = 1, 'error: device offline', 20
+                        if archive_fault == 'retry-still-offline':
+                            child.returncode, output, offset = 1, 'error: device offline', 28
+                        if archive_fault == 'retry-unauthorized':
+                            child.returncode, output = 1, 'error: device unauthorized'
                 elif arguments[-3:] == ['emu', 'avd', 'name']:
                     transfer_mismatch = (phase == 'capture-device-identity'
                                          and archive_fault == 'foreign-avd') or (
@@ -187,6 +194,12 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                         (os_output / f'{name}.png').write_bytes(image)
                         (os_output / f'{name}.json').write_text(json.dumps({
                             'gitHead': runner.revision, 'marker': name, 'frame_status': 'PASS',
+                            'platform': 'android', 'source': 'os_display',
+                            'probe_status': 'FAIL' if archive_fault == 'probe-255' else 'PASS',
+                            'exit_code': 255 if archive_fault == 'probe-255' else 0,
+                            'failed_phase': 'probe' if archive_fault == 'probe-255' else None,
+                            'mInputShown': False,
+                            'mIsInputViewShown': None if archive_fault == 'probe-missing' else True,
                             'cleanup_status': 'PASS', 'frame_sha256': item['sha256']}))
                 elif 'run-as' in arguments and 'tar' in arguments and not child.returncode:
                     self.assertEqual(arguments[1:3], ['-s', runner.serial])
@@ -375,6 +388,27 @@ class AndroidVisualRunnerTest(unittest.TestCase):
                 self.assertFalse(receipt['capture_archive']['verified'])
                 self.assertEqual(sum('tar' in args and 'run-as' in args for args in calls), 1)
 
+    def test_probe_failure_never_attests_png_or_publishes(self):
+        for fault in ('probe-255', 'probe-missing'):
+            with self.subTest(fault=fault):
+                code, _, _, _, receipt, _ = self.execute(archive_fault=fault)
+                self.assertEqual(code, 1)
+                self.assertEqual(receipt['os_capture_count'], 0)
+                self.assertEqual(receipt['capture_count'], 0)
+
+    def test_partial_archive_waits_only_for_explicit_offline_within_original_budget(self):
+        for fault, expected in (('retry-offline', 0), ('retry-still-offline', 124),
+                                ('retry-unauthorized', 2)):
+            with self.subTest(fault=fault):
+                code, calls, _, _, receipt, _ = self.execute(archive_fault=fault)
+                self.assertEqual(code, expected)
+                self.assertEqual(receipt['capture_count'], 0 if code else 137)
+                self.assertEqual(len(receipt['capture_archive_attempts']), 1 if code else 2)
+                if code:
+                    self.assertEqual(receipt['emulator_before_cleanup']['state'], 'alive')
+                first = next(i for i, args in enumerate(calls) if 'tar' in args)
+                self.assertEqual(sum('get-state' in args for args in calls[first:]), 1 if code else 2)
+
     def test_partial_disconnect_recovers_once_with_same_identity_and_fresh_tar(self):
         code, calls, _, _, receipt, _ = self.execute(archive_fault='retry-success')
         self.assertEqual(code, 0)
@@ -382,7 +416,7 @@ class AndroidVisualRunnerTest(unittest.TestCase):
         self.assertEqual(len(transfers), 2)
         custody = calls[transfers[0] + 1:transfers[1]]
         self.assertEqual([args[3:7] for args in custody], [
-            ['emu', 'avd', 'name'], ['shell', 'cmd', 'package', 'list'],
+            ['get-state'], ['emu', 'avd', 'name'], ['shell', 'cmd', 'package', 'list'],
             ['shell', 'pm', 'path', MODULE.VISUAL_PACKAGE],
             ['shell', 'sha256sum', '/data/app/owned/base.apk'],
             ['shell', 'pidof', MODULE.VISUAL_PACKAGE]])

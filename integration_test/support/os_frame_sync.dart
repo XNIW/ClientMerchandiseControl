@@ -119,6 +119,12 @@ class OsFrameSync {
   );
 }
 
+void requireOsFrameAck(Map<dynamic, dynamic>? response) {
+  if (response?['accepted'] != true) {
+    throw StateError('ACK OS rifiutato o assente');
+  }
+}
+
 /// L'host risponde anche alle richieste non valide senza avviare alcun tool OS.
 class OsFrameHost {
   OsFrameHost({

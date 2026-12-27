@@ -235,6 +235,17 @@ Future<void> main() async {
       await first;
       check(acks.last['result'] == 'true', 'Risultato proprio perso');
     },
+    'ACK del servizio assente o rifiutato impedisce la ricevuta': () async {
+      requireOsFrameAck({'accepted': true});
+      for (final response in <Map<String, dynamic>?>[
+        null,
+        {},
+        {'accepted': false},
+        {'accepted': 'true'},
+      ]) {
+        await fails<StateError>(Future.sync(() => requireOsFrameAck(response)));
+      }
+    },
     'host ACK fallito non viene assorbito come PASS': () async {
       final host = OsFrameHost(
         claim: (_) async => true,

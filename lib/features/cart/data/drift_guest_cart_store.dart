@@ -317,8 +317,9 @@ final class DriftGuestCartStore implements GuestMergeJournal {
       final row = StorefrontGuestCartItemRow.fromJson(
         jsonDecode(record.read<String>('item')) as Map<String, dynamic>,
       );
-      if (row.publicationId != record.read<String>('publication'))
+      if (row.publicationId != record.read<String>('publication')) {
         throw const FormatException('guest_merge_row');
+      }
       return row;
     }).toList();
     return _snapshot(shopSlug, rows);

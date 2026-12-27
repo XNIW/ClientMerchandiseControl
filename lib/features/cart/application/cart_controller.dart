@@ -792,10 +792,11 @@ final class CartController extends Notifier<CartState> {
           owner: context.subjectId!,
           shopSlug: context.shopSlug,
           clear: pending.request.operation == CartMutationOperation.clear,
-          remove: {if (pending.request.publicationId case final id?) id},
+          remove: {?pending.request.publicationId},
         );
-        if (!_isCurrentContext(context))
+        if (!_isCurrentContext(context)) {
           return _result(context, CartActionOutcome.contextChanged);
+        }
         _retained = remaining;
       }
       _pendingMutation = null;

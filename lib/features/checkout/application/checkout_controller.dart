@@ -116,8 +116,9 @@ final class CheckoutController extends Notifier<CheckoutState> {
     // e la rilettura per ID, il carrello può essere già stato svuotato.
     if (sameOwnerShop &&
         remembered != null &&
-        _settlingOrderGeneration == _generation)
+        _settlingOrderGeneration == _generation) {
       return remembered;
+    }
     final rememberedPending = remembered?.pendingOperation;
     if (sameOwnerShop &&
         rememberedPending?.kind == CheckoutPendingOperationKind.order) {
@@ -293,8 +294,9 @@ final class CheckoutController extends Notifier<CheckoutState> {
         }
         await _executeOrder(pending, context);
       } finally {
-        if (_settlingOrderGeneration == generation)
+        if (_settlingOrderGeneration == generation) {
           _settlingOrderGeneration = null;
+        }
       }
     });
   }

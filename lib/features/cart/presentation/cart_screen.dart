@@ -285,8 +285,9 @@ class _OrderRecovery extends ConsumerWidget {
             if (!identical(
               ref.read(checkoutRecoveryProvider).asData?.value,
               result,
-            ))
+            )) {
               return;
+            }
             if (pending) {
               ref
                   .read(checkoutControllerProvider.notifier)

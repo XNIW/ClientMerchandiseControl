@@ -148,7 +148,7 @@ class _CheckoutAuthGate extends ConsumerWidget {
 }
 
 class CheckoutFailureView extends ConsumerWidget {
-  const CheckoutFailureView({required this.state});
+  const CheckoutFailureView({super.key, required this.state});
 
   final CheckoutState state;
 

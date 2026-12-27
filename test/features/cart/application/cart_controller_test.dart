@@ -146,6 +146,59 @@ void main() {
     );
     expect(still, isNull);
   });
+  test(
+    'R08 login offline non trasforma il carrello ospite in righe account',
+    () async {
+      final guest = _FakeGuestStore(
+        snapshot: _snapshot(
+          source: CartSource.guest,
+          items: [_line(_publicationId, isGuest: true).copyWith(quantity: 2)],
+        ),
+      );
+      final remote = _FakeRemoteRepository(
+        readResponse: CartRemoteResponse(
+          status: CartRemoteStatus.ok,
+          snapshot: _snapshot(source: CartSource.account, version: 4),
+        ),
+        readOutcomes: [const CartRepositoryException(CartFailureKind.offline)],
+        mergeOutcomes: [
+          CartRemoteResponse(
+            status: CartRemoteStatus.merged,
+            snapshot: _snapshot(
+              source: CartSource.account,
+              version: 5,
+              items: [_line(_publicationId).copyWith(quantity: 2)],
+            ),
+          ),
+        ],
+      );
+      final container = _container(
+        guest: guest,
+        remote: remote,
+        identity: _identity(),
+      );
+      addTearDown(container.dispose);
+      final failed = await _waitFor(
+        container,
+        (state) => state.failureKind == CartFailureKind.offline,
+      );
+      expect(failed.snapshot, isNull);
+      expect(guest.snapshot.totalQuantity, 2);
+      expect(remote.mergeCalls, 0);
+      await container.read(cartControllerProvider.notifier).retry();
+      expect(remote.mergeCalls, 1);
+      expect(remote.mutationRequests, isEmpty);
+      expect(
+        container
+            .read(cartControllerProvider)
+            .snapshot!
+            .orderedQuantity(_publicationId),
+        2,
+      );
+      expect(guest.snapshot.isEmpty, isTrue);
+    },
+  );
+
   test('R08 la riaggiunta usa la quantità account', () async {
     final db = StorefrontCacheDatabase(NativeDatabase.memory());
     addTearDown(db.close);

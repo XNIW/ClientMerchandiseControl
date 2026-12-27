@@ -58,7 +58,7 @@ class CartScreen extends ConsumerWidget {
                 Expanded(
                   child: _CartBody(
                     state: state,
-                    onClear: state.isBusy
+                    onClear: state.isBusy || state.hasPendingRetry
                         ? null
                         : () => _confirmClear(context, ref),
                   ),
@@ -470,7 +470,9 @@ class _CartLineCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = AppLocalizations.of(context);
     final state = ref.watch(cartControllerProvider);
-    final busy = state.busyPublicationIds.contains(line.publicationId);
+    final busy =
+        state.hasPendingRetry ||
+        state.busyPublicationIds.contains(line.publicationId);
     final price = _formatter.format(line.priceClp);
     final semanticLabel = l10n.cartLineSemantics(
       line.publicName,
@@ -479,7 +481,9 @@ class _CartLineCard extends ConsumerWidget {
     );
     final retained = state.isAuthenticated && line.isGuest;
     final issue = retained
-        ? l10n.cartGuestRejectedLine
+        ? (state.hasPendingRetry
+              ? l10n.cartPendingRetry
+              : l10n.cartGuestRejectedLine)
         : switch (line.changeType) {
             CartLineChangeType.priceChanged => l10n.cartPriceChangedLine,
             CartLineChangeType.promotionChanged =>

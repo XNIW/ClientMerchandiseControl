@@ -429,7 +429,12 @@ final class CartController extends Notifier<CartState> {
     if (context == null || !_isCurrentContext(context)) return;
     final shopSlug = context.shopSlug;
     final authenticated = context.subjectId != null;
-    final previous = preserveData && state.snapshot?.shopSlug == shopSlug
+    // Il guest resta nel suo store fino all'ACK. Un errore di lettura non
+    // autorizza a trattarlo come carrello dell'account.
+    final previous =
+        preserveData &&
+            state.snapshot?.shopSlug == shopSlug &&
+            state.snapshot?.isAuthenticated == authenticated
         ? state.snapshot
         : null;
     _publish(
@@ -511,7 +516,7 @@ final class CartController extends Notifier<CartState> {
       _setFailure(
         error.kind,
         generation: generation,
-        previous: previous ?? guest,
+        previous: previous,
         hasPendingRetry: _pendingMerge != null,
       );
     } on Object {
@@ -519,7 +524,7 @@ final class CartController extends Notifier<CartState> {
       _setFailure(
         CartFailureKind.unexpected,
         generation: generation,
-        previous: previous ?? guest,
+        previous: previous,
       );
     }
   }

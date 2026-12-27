@@ -1,0 +1,423 @@
+#!/usr/bin/env python3
+"""Pilota TEST su installazione dedicata. L'host osserva, non scrive sul DB."""
+import argparse
+import contextlib
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import runpy
+import subprocess as sp
+import tempfile
+import time
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+GATE = ROOT / 'scripts/check-backend-compatibility.py'
+PROJECT = 'jpgoimipbothfgkokyvm'
+SERVICE = 'cmc_task054_test_readonly'
+APP = 'com.xniw.clientmerchandisecontrol'
+INPUT = 'task054-staging.json'
+BASELINE = [0] * 11
+QUOTED = [0] * 10 + [1]
+ACCEPTED = [1] * 9 + [0, 1]
+
+
+def require(condition, step):
+    if not condition:
+        raise RuntimeError(step)
+
+
+class Failure(Exception):
+    """Un requisito esercitato ha prodotto un esito negativo."""
+
+
+def verify(condition, step):
+    if not condition:
+        raise Failure(step)
+
+
+def private(path):
+    stat = path.lstat()
+    require(not path.is_symlink() and path.is_file() and stat.st_uid == os.getuid()
+            and stat.st_mode & 0o777 == 0o600 and stat.st_size <= 16384, 'file privato 0600')
+    return json.loads(path.read_bytes())
+
+
+def check_case(m, slug):
+    case, name = m['case'], m['namespace']
+    require(re.fullmatch('cmc054r-[0-9]{14}-(double|before|timeout|cut|delivery)-(android|ios)', name)
+            and name.split('-')[2] == case and m['shop'] == name + '-s' == slug
+            and m['secondShop'] == name + '-t' and m['stage'] == 'staging'
+            and m['project'] == PROJECT and m['owner'] != m['ownerB'], 'ambiente o perimetro')
+    delivery = case == 'delivery'
+    ids = {'shopId', 'owner', 'ownerB', 'slot', 'publication', 'promotion'}
+    ids.update({'address', 'zone'} if delivery else {'pickup'})
+    amounts = {'unitPrice', 'subtotal', 'expectedTotal', 'catalogVersion'}
+    require(set(m) == ids | amounts | {'namespace', 'stage', 'project', 'case', 'shop', 'secondShop',
+                                       'query', 'mode', 'expiresAt'}, 'campi manifest')
+    require(all(str(uuid.UUID(m[k])) == m[k] for k in ids), 'identificativi')
+    require(all(type(m[k]) is int and m[k] > 0 for k in amounts)
+            and m['unitPrice'] * 2 == m['subtotal'] <= m['expectedTotal']
+            and (delivery or m['expectedTotal'] == m['subtotal'])
+            and m['mode'] == ('delivery' if delivery else 'pickup')
+            and 0 < len(m['query'].strip()) <= 80, 'fixture')
+    until = dt.datetime.fromisoformat(m['expiresAt'].replace('Z', '+00:00'))
+    require(0 < (until - dt.datetime.now(dt.timezone.utc)).total_seconds() <= 3600, 'finestra scaduta')
+
+
+def counts_sql(m, quote=None, consumed=False):
+    # Interpolare esclusivamente UUID e interi canonici di check_case.
+    check_case(m, m['shop'])
+    shop = m['shopId']
+    if quote:
+        require(str(uuid.UUID(quote)) == quote, 'preventivo')
+    addr = ("fulfillment_snapshot#>>'{address,addressId}'='" + m['address']
+            + "' and fulfillment_snapshot#>>'{deliveryZone,id}'='" + m['zone'] + "'"
+            if m['case'] == 'delivery' else
+            "fulfillment_snapshot#>>'{pickupPoint,id}'='" + m['pickup'] + "'")
+    payment = 'cash_on_delivery' if m['case'] == 'delivery' else 'pay_at_pickup'
+    checks = [
+        ('customer_orders', f"user_id='{m['owner']}' and status='confirmed' and slot_id='{m['slot']}' "
+         f"and subtotal_clp={m['subtotal']} and total_clp={m['expectedTotal']} and currency_code='CLP' and {addr}"),
+        ('customer_order_items', f"quantity=2 and unit_price_clp={m['unitPrice']} and publication_id='{m['publication']}'"),
+        ('customer_checkout_quotes', "status='consumed'"),
+        ('customer_reservation_holds', f"status='consumed' and user_id='{m['owner']}' and quantity=2 "
+         f"and publication_id='{m['publication']}' and id in (select hold_id from public.customer_order_items where shop_id='{shop}')"),
+        ('customer_order_status_events', "status='confirmed'"),
+        ('customer_order_outbox', "payload->>'eventType'='customer_order.confirmed.v1' and payload->>'fiscalStatus'='not_created'"),
+        ('customer_order_payments', f"status='due_at_fulfillment' and method='{payment}' and amount_clp={m['expectedTotal']}"),
+        ('customer_payment_attempts', "attempt_number=1 and status='ready_for_fulfillment'"),
+        ('customer_payment_events', "event_type='payment_due'"),
+        ('pos_sales', 'true'),
+    ]
+    # Ogni shop è nuovo. Anche una seconda riga con un altro stato fa fallire la prova.
+    fields = []
+    for table, predicate in checks:
+        count = "count(*) filter (where " + predicate + ")"
+        if table != 'customer_checkout_quotes':
+            count = f"case when count(*)={count} then count(*) else -1 end"
+        fields.append(f"(select {count} from public.{table} where shop_id='{shop}')")
+    # Stessa definizione di capacità del contratto, senza EXECUTE su app_private.
+    fields.append(f"(select count(*) from public.customer_orders where shop_id='{shop}' and slot_id='{m['slot']}' "
+                  "and status in ('confirmed','accepted','preparing','ready','out_for_delivery')) + (select count(*) from public.customer_checkout_quotes "
+                  f"where shop_id='{shop}' and slot_id='{m['slot']}' and status in ('quoted','requires_review','confirmed') and expires_at>statement_timestamp())")
+    scope = f"(select count(*) from public.customer_checkout_quotes where shop_id='{shop}')={int(bool(quote))}"
+    if quote:
+        place = (f"address_id='{m['address']}' and delivery_zone_id='{m['zone']}'" if m['case'] == 'delivery'
+                 else f"pickup_point_id='{m['pickup']}' and address_id is null")
+        status = "status='consumed'" if consumed else "status='confirmed' and expires_at>statement_timestamp()"
+        scope += f""" and exists(select from public.customer_checkout_quotes where shop_id='{shop}'
+          and id='{quote}' and user_id='{m['owner']}' and slot_id='{m['slot']}' and {place} and {status}
+          and currency_code='CLP' and subtotal_clp={m['subtotal']} and total_clp={m['expectedTotal']}
+          and jsonb_array_length(items_snapshot)=1 and items_snapshot#>>'{{0,quantity}}'='2'
+          and items_snapshot#>>'{{0,publicationId}}'='{m['publication']}'
+          and items_snapshot#>>'{{0,promotionId}}'='{m['promotion']}'
+          and items_snapshot#>>'{{0,unitPriceClp}}'='{m['unitPrice']}')"""
+        if consumed:
+            scope += f" and exists(select from public.customer_orders where shop_id='{shop}' and quote_id='{quote}')"
+    return f"""begin read only;
+set local statement_timeout='4s';
+select json_build_object('scope',({scope}),'counts',json_build_array({','.join(fields)}),
+ 'order',(select id from public.customer_orders where shop_id='{shop}' and user_id='{m['owner']}'))
+from public.storefront_settings where shop_id='{shop}' and public_slug='{m['shop']}'
+and exists(select from public.storefront_settings where public_slug='{m['secondShop']}')
+and exists(select from public.storefront_fulfillment_slots where shop_id='{shop}' and id='{m['slot']}');
+rollback;"""
+
+
+def command(args, step, *, payload=None, timeout=30, optional=False):
+    result = sp.run(args, input=payload, capture_output=True, timeout=timeout)
+    if optional and result.returncode:
+        return b''
+    require(result.returncode == 0, step)
+    return result.stdout.strip()
+
+
+@contextlib.contextmanager
+def snapshot(path, folder):
+    private(path)
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        frozen = Path(temp) / 'config.json'
+        with frozen.open('xb') as f:
+            os.fchmod(f.fileno(), 0o600)
+            f.write(path.read_bytes())
+        cfg = private(frozen)
+        require(cfg['APP_ENV'] == 'staging' and cfg['SUPABASE_URL'] == f'https://{PROJECT}.supabase.co', 'origine TEST')
+        yield frozen
+
+
+def preflight(config, folder):
+    cfg = private(config)
+    checksum = hashlib.sha256(config.read_bytes()).hexdigest()
+    config_hash = command(['dart', 'tool/check_ios_runtime_config.dart', '--config', config, '--test'],
+                          'attestazione configurazione').decode()
+    require(re.fullmatch('[a-f0-9]{64}', config_hash), 'hash configurazione')
+    env = os.environ
+    kind = env.get('CMC_BACKEND_CONNECTION_TYPE', 'direct')
+    endpoint = env.get('CMC_BACKEND_ENDPOINT_METADATA')
+    meta = json.loads(Path(endpoint).read_bytes()) if endpoint else None
+    require(env.get('CMC_BACKEND_PGSERVICE') == SERVICE, 'servizio readonly')
+    gate = runpy.run_path(str(GATE))
+    target_connection = gate['target_connection'](SERVICE, cfg, kind, meta)
+    expected_target = gate['connection_target'](cfg, kind, meta)
+    for mode in ('connection-only', 'live'):
+        target = folder / (str(time.time_ns()) + '-' + mode + '.json')
+        command(['python3', '-B', GATE, '--' + mode, '--app-config', config, '--receipt', target], mode, timeout=40)
+        receipt = json.loads(target.read_bytes())
+        require(receipt['project_ref'] == PROJECT and receipt['result'] == 'PASS'
+                and receipt['connection'] == expected_target and receipt['config_sha256'] == checksum
+                and receipt['environment'] == 'staging' and receipt['connection_result'] == 'PASS'
+                and (mode != 'live' or receipt['schema_result'] == 'PASS'), 'ricevuta ' + mode)
+    return config_hash, target_connection
+
+
+def observe(folder, m, connection, phase, expected, order=None, quote=None):
+    raw = command(['psql', '-XAtqw', '-v', 'ON_ERROR_STOP=1', connection],
+                  'lettura indipendente', payload=counts_sql(m, quote, order is not None).encode(), timeout=7)
+    verify(raw, 'negozio o fascia assente')
+    result = json.loads(raw)
+    with (folder / (phase + '.json')).open('xb') as handle:
+        handle.write(raw)
+    verify(result['scope'] is True and result['counts'] == expected and result['order'] == order, 'conteggi ' + phase)
+    print(phase, result['counts'], flush=True)
+
+
+class Device:
+    def __init__(self, ios, device, contents):
+        self.ios, self.device, self.contents = ios, device, contents
+        if ios:
+            require(re.fullmatch('[A-F0-9-]{36}', device), 'simulatore')
+            devices = json.loads(self.call('list', 'devices', 'available', '-j'))['devices']
+            require(any(v['udid'] == device and v['state'] == 'Booted' and v['name'].startswith('CMC054-TEST-')
+                        for group in devices.values() for v in group), 'simulatore dedicato')
+        else:
+            require(re.fullmatch('emulator-[0-9]{4,5}', device) and
+                    self.call('emu', 'avd', 'name').splitlines()[0] == b'CMC054TEST', 'AVD dedicato')
+
+    def call(self, *args, **kwargs):
+        tool = ['xcrun', 'simctl'] if self.ios else ['adb', '-s', self.device]
+        return command(tool + list(args), 'dispositivo', **kwargs)
+
+    def exists(self):
+        if self.ios:
+            apps = self.call('listapps', self.device)
+            return APP in plistlib.loads(command(['plutil', '-convert', 'xml1', '-o', '-', '--', '-'],
+                                                'app installate', payload=apps))
+        packages = self.call('shell', 'pm', 'list', 'packages').splitlines()
+        require(b'package:android' in packages, 'elenco app')
+        return ('package:' + APP).encode() in packages
+
+    def folder(self):
+        return Path(self.call('get_app_container', self.device, APP, 'data').decode()) / 'Library/Application Support'
+
+    def read(self, name):
+        if self.ios:
+            f = self.folder() / name
+            return f.read_bytes() if f.is_file() else b''
+        return self.call('exec-out', 'run-as', APP, 'cat', 'files/' + name, optional=True)
+
+    def write(self, name, data):
+        require(re.fullmatch('[a-z0-9.-]+', name), 'nome')
+        if self.ios:
+            self.folder().mkdir(parents=True, exist_ok=True)
+            with (self.folder() / name).open('xb') as f:
+                f.write(data)
+        else:
+            self.call('shell', '-T', 'run-as', APP, 'sh', '-c',
+                      "'umask 077; set -C; cat >files/" + name + "'", payload=data)
+        require(self.read(name) == data, 'lettura file di controllo')
+
+    def install(self, artifact):
+        require(not self.exists(), 'installazione preesistente')
+        if self.ios:
+            self.call('install', self.device, artifact)
+        else:
+            self.call('install', artifact)
+            self.call('shell', 'run-as', APP, 'mkdir', '-p', 'files')
+        self.write(INPUT, self.contents)
+
+    def owned(self):
+        require(self.read(INPUT) == self.contents, 'installazione estranea')
+
+    def start(self):
+        self.owned()
+        if self.ios:
+            return int(self.call('launch', self.device, APP).split(b':')[-1])
+        self.call('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity')
+        return int(self.call('shell', 'pidof', APP))
+
+    def stop(self, pid):
+        self.owned()
+        if self.ios:
+            exe = self.call('get_app_container', self.device, APP, 'app')
+            require(exe and exe in command(['ps', '-p', str(pid), '-o', 'command='], 'PID'), 'PID estraneo')
+            self.call('terminate', self.device, APP)
+            require(sp.run(['ps', '-p', str(pid)], stdout=sp.DEVNULL).returncode == 1, 'PID ancora vivo')
+        else:
+            require(self.call('shell', 'pidof', APP) == str(pid).encode(), 'PID estraneo')
+            self.call('shell', 'am', 'force-stop', APP)
+            result = sp.run(['adb', '-s', self.device, 'shell', 'pidof', APP], capture_output=True, timeout=5)
+            require(result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip(),
+                    'assenza PID non dimostrata')
+            self.owned()
+
+    def cleanup(self):
+        if self.exists():
+            self.owned()
+            name = json.loads(self.contents)['namespace']
+            require(re.fullmatch('cmc054r-[0-9]{14}-(double|before|timeout|cut|delivery)-(android|ios)', name),
+                    'namespace')
+            try:
+                marker = json.loads(self.read(name + '.pass'))
+            except ValueError:
+                marker = None
+            require(isinstance(marker, dict) and set(marker) == {'pid'}
+                    and type(marker['pid']) is int and marker['pid'] > 0,
+                    'pulizia sospesa, verificare revoche e journal')
+            if self.ios:
+                self.call('uninstall', self.device, APP)
+            else:
+                self.call('uninstall', APP)
+        require(not self.exists(), 'app residua')
+
+
+def time_bound(commit, released):
+    elapsed = commit['elapsedMs']
+    verify(type(elapsed) is int and elapsed >= 0, 'tempo dispositivo')
+    upper = 2 + elapsed + int((time.monotonic() - released) * 1000)
+    verify(upper < 10000, 'risposta trattenuta troppo a lungo')
+    return upper
+
+
+def exercise(device, folder, m, connection):
+    name = m['namespace'] + '.'
+
+    def wait(key, seconds):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            for marker in ('fail', 'extra', key):
+                raw = device.read(name + marker)
+                if raw.startswith(b'{') or raw == b'invio inatteso':
+                    verify(marker == key, 'errore Client')
+                    result = json.loads(raw)
+                    verify(result['pid'] == pid, 'processo errato')
+                    return result
+            time.sleep(0.12)
+        raise Failure('timeout ' + key)
+
+    pid = device.start()
+    before = wait('before', 320)
+    quote = before['params']['p_quote_id']
+    verify(quote and before['params']['p_payment_method'] == (
+        'cash_on_delivery' if m['case'] == 'delivery' else 'pay_at_pickup'), 'richiesta')
+    observe(folder, m, connection, 'before', QUOTED, quote=quote)
+    released = time.monotonic()
+    device.write(name + 'allow-before', b'ok')
+    commit = wait('commit', 40)
+    order = commit['id']
+    verify(str(uuid.UUID(order)) == order, 'ricevuta')
+    observe(folder, m, connection, 'commit', ACCEPTED, order, quote)
+    if m['case'] in ('cut', 'delivery'):
+        device.stop(pid)
+        bound = time_bound(commit, released)
+        verify(commit['attempts'] == 1, 'invio ripetuto')
+        device.write(name + 'killed', json.dumps({'pid': pid, 'upperBoundMs': bound}).encode())
+        old, pid = pid, device.start()
+        verify(old != pid, 'riavvio')
+        with (folder / 'restart.json').open('x') as out:
+            json.dump({'first': old, 'second': pid, 'upperBoundMs': bound}, out)
+        wait('offline', 60)
+        observe(folder, m, connection, 'offline', ACCEPTED, order, quote)
+        device.write(name + 'allow-offline', b'ok')
+    else:
+        device.write(name + 'allow-commit', b'ok')
+        time_bound(commit, released)
+    wait('pass', 620)
+    observe(folder, m, connection, 'end', ACCEPTED, order, quote)
+    with (folder / 'journey.json').open('x') as out:
+        json.dump({'quote': quote, 'order': order, 'namespace': m['namespace']}, out)
+    print('PASS UI e contatori. Verifica Admin e dismissione della fixture separate.')
+
+
+def verify_receipts(folder, m):
+    journey = private(folder / 'journey.json')
+    order = journey['order']
+    verify(journey['namespace'] == m['namespace'] and order and journey['quote'], 'identità')
+    expected = dict(baseline=BASELINE, start=BASELINE, before=QUOTED, commit=ACCEPTED, end=ACCEPTED)
+    if m['case'] in ('cut', 'delivery'):
+        expected['offline'] = ACCEPTED
+        restart = private(folder / 'restart.json')
+        verify(restart['first'] != restart['second'] and 0 < restart['upperBoundMs'] < 10000, 'processi')
+    for phase, counts in expected.items():
+        verify(private(folder / (phase + '.json')) == {
+            'scope': True, 'counts': counts, 'order': order if counts == ACCEPTED else None}, 'ricevuta ' + phase)
+    return journey
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['prepare', 'run', 'verify', 'cleanup'])
+    parser.add_argument('--config', type=Path, default=Path('config/app_config.task054-auth.local.json'))
+    parser.add_argument('--manifest', type=Path, required=True)
+    args = parser.parse_args()
+    require(Path.cwd() == ROOT, 'radice del Client')
+    m = private(args.manifest)
+    folder = args.manifest.resolve().parent
+    require(not any((p / '.git').exists() for p in (folder, *folder.parents))
+            and folder.stat().st_mode & 0o777 == 0o700
+            and folder.stat().st_uid == os.getuid(), 'directory esterna privata')
+    contents = json.dumps(m, separators=(',', ':'), ensure_ascii=False).encode()
+    ios = m['namespace'].endswith('-ios')
+    device = None
+    if args.action in ('run', 'cleanup'):
+        device = Device(ios, os.environ.get('CMC_SIM_ID' if ios else 'CMC_ANDROID_SERIAL', ''), contents)
+    if args.action == 'cleanup':
+        device.cleanup()
+        print('PASS installazione rimossa. Audit e dati server non modificati.')
+        return
+    with snapshot(args.config, folder) as config:
+        run(args.action, config, folder, m, ios, contents, device)
+
+
+def run(action, config, folder, m, ios, contents, device):
+    check_case(m, private(config)['STOREFRONT_SHOP_SLUG'])
+    fingerprint, connection = preflight(config, folder)
+    if action == 'verify':
+        journey = verify_receipts(folder, m)
+        observe(folder, m, connection, 'verify-' + str(time.time_ns()), ACCEPTED, journey['order'], journey['quote'])
+        return
+    if action == 'prepare':
+        observe(folder, m, connection, 'baseline', BASELINE)
+        return
+    require(private(folder / 'baseline.json') == {'scope': True, 'counts': BASELINE, 'order': None}, 'baseline')
+    require(not (folder / 'start.json').exists(), 'run già avviata')
+    target = ['ios', '--simulator'] if ios else ['apk']
+    command(['flutter', 'build', *target, '--debug', '--no-pub', '-t',
+             'integration_test/customer_order_staging_test.dart',
+             '--dart-define=INTEGRATION_TEST_SHOULD_REPORT_RESULTS_TO_NATIVE=false',
+             '--dart-define-from-file=' + str(config),
+             '--dart-define=TEST_CONFIG_SHA256=' + fingerprint,
+             '--dart-define=TASK054_CASE_SHA256=' + hashlib.sha256(contents).hexdigest()],
+            'build TEST', timeout=1200)
+    observe(folder, m, connection, 'start', BASELINE)
+    device.install('build/ios/iphonesimulator/Runner.app' if ios else 'build/app/outputs/flutter-apk/app-debug.apk')
+    exercise(device, folder, m, connection)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    try:
+        main()
+    except Failure as err:
+        print('FAIL', err)
+        raise SystemExit(1) from None
+    except RuntimeError as err:
+        print('BLOCKED', err)
+        raise SystemExit(2) from None
+    except (OSError, KeyError, ValueError, TypeError, AttributeError, sp.SubprocessError):
+        print('BLOCKED input, servizio o dispositivo non disponibile')
+        raise SystemExit(2) from None

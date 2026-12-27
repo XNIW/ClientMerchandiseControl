@@ -33,50 +33,7 @@ Future<void> bootstrap() async {
         appConfigProvider.overrideWithValue(config),
         appClockProvider.overrideWithValue(clock),
         observabilityProvider.overrideWithValue(observability),
-        authenticatedSignOutCleanupProvider.overrideWith((ref) {
-          return (customer) async {
-            Object? firstError;
-            StackTrace? firstStackTrace;
-            final shopSlug = ref.read(appConfigProvider).storefrontShopSlug;
-            if (shopSlug != null && isReservationHoldShopSlug(shopSlug)) {
-              try {
-                await ref
-                    .read(reservationHoldCoordinatorProvider)
-                    .prepareForSignOut(
-                      ownerSubjectId: customer.subjectId,
-                      shopSlug: shopSlug,
-                    );
-              } on Object catch (error, stackTrace) {
-                firstError = error;
-                firstStackTrace = stackTrace;
-              }
-            }
-            if (shopSlug != null) {
-              try {
-                await ref
-                    .read(customerOrderCacheStoreProvider)
-                    .clear(
-                      ownerSubjectId: customer.subjectId,
-                      shopSlug: shopSlug,
-                    );
-              } on Object catch (error, stackTrace) {
-                firstError ??= error;
-                firstStackTrace ??= stackTrace;
-              }
-            }
-            try {
-              await ref
-                  .read(customerDeviceSignOutCoordinatorProvider)
-                  .prepareForSignOut(customer.subjectId);
-            } on Object catch (error, stackTrace) {
-              firstError ??= error;
-              firstStackTrace ??= stackTrace;
-            }
-            if (firstError case final error?) {
-              Error.throwWithStackTrace(error, firstStackTrace!);
-            }
-          };
-        }),
+        signOutCleanupOverride,
       ],
       child: ObservabilityLifecycle(
         observability: observability,
@@ -86,3 +43,48 @@ Future<void> bootstrap() async {
     ),
   );
 }
+
+/// Condivide la pulizia della sessione con il percorso di acquisto su TEST.
+final signOutCleanupOverride = authenticatedSignOutCleanupProvider.overrideWith(
+  (ref) {
+    return (customer) async {
+      Object? firstError;
+      StackTrace? firstStackTrace;
+      final shopSlug = ref.read(appConfigProvider).storefrontShopSlug;
+      if (shopSlug != null && isReservationHoldShopSlug(shopSlug)) {
+        try {
+          await ref
+              .read(reservationHoldCoordinatorProvider)
+              .prepareForSignOut(
+                ownerSubjectId: customer.subjectId,
+                shopSlug: shopSlug,
+              );
+        } on Object catch (error, stackTrace) {
+          firstError = error;
+          firstStackTrace = stackTrace;
+        }
+      }
+      if (shopSlug != null) {
+        try {
+          await ref
+              .read(customerOrderCacheStoreProvider)
+              .clear(ownerSubjectId: customer.subjectId, shopSlug: shopSlug);
+        } on Object catch (error, stackTrace) {
+          firstError ??= error;
+          firstStackTrace ??= stackTrace;
+        }
+      }
+      try {
+        await ref
+            .read(customerDeviceSignOutCoordinatorProvider)
+            .prepareForSignOut(customer.subjectId);
+      } on Object catch (error, stackTrace) {
+        firstError ??= error;
+        firstStackTrace ??= stackTrace;
+      }
+      if (firstError case final error?) {
+        Error.throwWithStackTrace(error, firstStackTrace!);
+      }
+    };
+  },
+);

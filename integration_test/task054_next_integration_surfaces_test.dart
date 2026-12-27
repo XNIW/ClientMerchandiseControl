@@ -1402,6 +1402,7 @@ void main() {
       );
       expect(mapFactories, 0);
       expect(find.byKey(const ValueKey('delivery-live-map')), findsNothing);
+      expect(find.text(l10n.deliveryTrackingModeLiveCourier), findsOneWidget);
       await captureVisual(tester, 'tracking-provider-off-fresh-text');
       tracking.stream.add(
         trackingLiveSnapshot(
@@ -1422,6 +1423,7 @@ void main() {
       expect(find.textContaining('-33.446'), findsNothing);
       expect(find.textContaining('-70.655'), findsNothing);
       expect(mapFactories, 0);
+      expect(find.text(l10n.deliveryTrackingModeLiveCourier), findsNothing);
       await captureVisual(tester, 'tracking-provider-off-stale-text');
       expect(tester.takeException(), isNull);
     } finally {

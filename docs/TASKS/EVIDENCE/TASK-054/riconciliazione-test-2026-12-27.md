@@ -246,7 +246,7 @@ requisito completo, compresi i prerequisiti di servizio e di distribuzione.
 | 05 | PASS ricerca e pin simulati | BLOCKED | Geocoder TEST e consenso GPS |
 | 06 | PASS contesto e due modalità A/I locali | BLOCKED | Confrontare contesto salvato da due Client TEST |
 | 07 | PASS gestione fasce, costo locale e cambio giorno nel fuso negozio A/I | FAIL | Admin deve configurare punto, zona e slot, oggi 0/0/0 |
-| 08 | PASS merge PostgREST e guest di base | BLOCKED | Merge autenticato con perdita ACK |
+| 08 | PASS merge PostgREST e riavvio nativo guest, inclusa nuova sequenza iOS locale | BLOCKED | Merge autenticato con perdita ACK |
 | 09 | PASS carrello e variazioni di pubblicazione locali | BLOCKED | Variare stock e prezzo in TEST |
 | 10 | PASS ritiro A/I locale | BLOCKED | Pilota before, pagamento al ritiro e lettura Admin |
 | 11 | PASS contrassegno A/I locale | BLOCKED | Consegna TEST e immutabilità indirizzo |
@@ -332,6 +332,45 @@ negativi di architettura, formato e analisi. Flutter Mac 1.434 senza skip,
 APK debug, Gradle con test già aggiornati e iOS simulatore PASS con lo
 stesso xcconfig circoscritto al simulatore su Xcode 27.3. La ricevuta del
 push e del carrello ospite viene conservata separatamente sullo SHA finale.
+
+## R08 · Preparazione del carrello ospite iOS
+
+Su `6ab7bc0e` la [CI completa](https://github.com/XNIW/ClientMerchandiseControl/actions/runs/52101317542)
+ha superato 7/7 al secondo tentativo. Nel primo le due build iOS erano
+rimaste senza runner. Verificati 141 frame per sistema, la fascia corretta,
+i due golden, i due journal e i validatori delle build senza firma.
+
+[Carrello ospite](https://github.com/XNIW/ClientMerchandiseControl/actions/runs/52101333534)
+1/2. Android PASS. Su iOS il tentativo 2 non ha avuto runner. I tentativi
+1, 3, 4 e 5 hanno superato il boot e fallito la prima verifica di
+`launchctl managerpid` prima dell'app, exit 124. Le quattro tracce sono
+in `build/task054/6ab7bc0e/`. Risorse rimosse ogni volta. Nei tentativi
+1 e 3 è scaduto anche il controllo dei processi e il cleanup resta FAIL.
+Sul Mac lo stesso comando ha impiegato 0,517 s, riavvio nativo riuscito.
+Nessuna attribuzione certa della causa al carico host.
+
+`2ac7de5` sposta l'unica compilazione guest già prevista dopo il boot e
+prima della richiesta a launchd. Non introduce attese, né aumenta il
+budget di 30 s. Restano obbligatori i controlli launchd di preparazione
+e consumo. Il secondo step richiede corrispondenza di UUID, revisione,
+target e digest del bundle. Nessuna ricompilazione di ripiego.
+Le altre preparazioni mantengono la sequenza originale.
+
+`python3 -B scripts/test-guest-cart-process-restart.py` exit 1 prima
+dell'implementazione e 20/20 dopo. Eseguiti anche i test di readiness,
+descriptor, launchd, trace e ownership iOS. Totale 252 test, exit 0.
+Due review tecniche indipendenti APPROVED, inclusi segnali 143 e 130
+simulati con cleanup, senza installare l'app al fallimento della build.
+Due prove native PASS sul Mac. Su `2ac7de5`, simulatore iOS 26.5,
+Xcode 27.3 e override 15.0 solo simulatore. Boot 20,125 s, build
+36,102 s, spawn 0,301 s. Verificati SHA del bundle installato, scrittura
+nativa, due PID, stessa installazione, ripristino UI e pulizia controllata
+due volte. Backend NOT_RUN. Comandi nel workflow e in `$P/locale/README.md`.
+
+`bash scripts/check.sh` ripetuto su `2ac7de5`, exit 0. Flutter Mac
+1.434 senza skip, 5 × 14 resilienza, 11 prestazioni, ricerca p95 1.498 µs
+su 25.000 prodotti. APK e iOS simulatore PASS con lo stesso override locale.
+La conferma hosted e i tentativi sono nella ricevuta locale dello SHA finale.
 
 ## Comandi di ripresa e limiti
 

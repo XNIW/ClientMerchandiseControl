@@ -1,5 +1,13 @@
 # AI worklog
 
+## 2026-12-27 — TASK-054, riavvio del carrello ospite su iOS
+
+Quattro timeout hosted di preparazione sulla revisione 6ab7bc0e.
+Su 2ac7de5 la compilazione singola precede la verifica di launchd.
+Re-review tecniche APPROVED e due prove native locali PASS.
+[Tempi, limiti e prove](TASKS/EVIDENCE/TASK-054/riconciliazione-test-2026-12-27.md).
+La review integrata resta BLOCKED.
+
 ## 2026-12-27 — TASK-054, giorno e orario della fascia
 
 La lettura dei frame CI ha rivelato un orario descritto in modo errato.

@@ -2630,3 +2630,15 @@ Il servizio TEST resta senza destinazioni e fasce acquistabili.
 Diff tecnico APPROVED dal reviewer indipendente, incluse le regressioni
 dei due giorni e i golden. Nessun P0/P1/P2 aperto sul delta. La review
 integrata resta BLOCKED per i gate condivisi e fisici.
+
+## FIX R08 — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Dopo quattro timeout prima della fixture ospite iOS, la build unica
+segue il boot e precede la qualifica launchd, con verifica del bundle
+prima dell'installazione. [Evidenze](EVIDENCE/TASK-054/riconciliazione-test-2026-12-27.md).
+
+## Re-review R08 — CODEX_REVIEW_BLOCKED
+
+Due review tecniche APPROVED sul delta, nessun P0/P1/P2 aperto.
+La sola prova guest non attesta il merge in TEST autenticato.
+Review integrata BLOCKED. La ricevuta remota resta legata allo SHA del push.

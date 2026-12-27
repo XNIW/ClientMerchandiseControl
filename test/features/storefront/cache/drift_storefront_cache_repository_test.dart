@@ -7,6 +7,7 @@ import 'package:drift/drift.dart' show Variable;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:client_merchandise_control/features/storefront/domain/storefront_search.dart';
 import '../storefront_test_fixture.dart';
 
 void main() {
@@ -195,7 +196,7 @@ void main() {
 
     expect(latin!.value.items.single.name, 'Café molido');
     expect(chinese!.value.items.single.name, '茉莉花茶');
-    expect(normalizeStorefrontCacheSearch('  Ñandú  '), 'nandu');
+    expect(normalizeStorefrontSearch('  Ñandú  '), 'nandu');
   });
 
   test(

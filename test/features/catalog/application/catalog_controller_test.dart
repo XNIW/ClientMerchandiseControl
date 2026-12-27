@@ -24,6 +24,36 @@ import '../../../support/collecting_observability.dart';
 
 void main() {
   test(
+    'storefront_search_v1 restituisce la query senza accenti e in minuscolo',
+    () async {
+      final repository = _CatalogRepository(
+        categoryResponses: [() async => _categoriesPage()],
+        catalogResponses: [() async => _catalogPage([])],
+        searchResponses: [
+          () async => _searchPage([_product('1', 'Café')], query: 'cafe'),
+          () async => _searchPage([_product('2', 'Leche')], query: 'leche'),
+        ],
+      );
+      final container = _container(repository);
+      addTearDown(container.dispose);
+      final controller = container.read(catalogControllerProvider.notifier);
+      await _flush();
+      await controller.submitSearch('Café');
+      expect(
+        container.read(catalogControllerProvider).items.single.name,
+        'Café',
+      );
+      expect(container.read(catalogControllerProvider).searchQuery, 'Café');
+      await controller.submitSearch('Té');
+      expect(
+        container.read(catalogControllerProvider).status,
+        CatalogLoadStatus.failure,
+      );
+      expect(container.read(catalogControllerProvider).items, isEmpty);
+    },
+  );
+
+  test(
     'la stessa ricerca nel nuovo negozio non riusa i risultati precedenti',
     () async {
       final repository = _CatalogRepository(

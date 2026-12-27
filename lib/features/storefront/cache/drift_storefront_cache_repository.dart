@@ -3,6 +3,7 @@ import 'package:drift/drift.dart';
 import '../domain/storefront_failure.dart';
 import '../domain/storefront_models.dart';
 import 'storefront_cache_database.dart';
+import '../domain/storefront_search.dart';
 import 'storefront_cache_repository.dart';
 
 class DriftStorefrontCacheRepository implements StorefrontCacheRepository {
@@ -150,7 +151,7 @@ class DriftStorefrontCacheRepository implements StorefrontCacheRepository {
     required String? categorySlug,
   }) => _safeRead(shopSlug, () async {
     _validateLimit(limit);
-    final normalizedQuery = normalizeStorefrontCacheSearch(query);
+    final normalizedQuery = normalizeStorefrontSearch(query);
     if (normalizedQuery.length < 2 || normalizedQuery.length > 120) {
       throw const StorefrontFailure(
         StorefrontFailureKind.invalidConfiguration,
@@ -661,7 +662,7 @@ class DriftStorefrontCacheRepository implements StorefrontCacheRepository {
     name: product.name,
     description: Value.absentIfNull(product.description),
     brand: Value.absentIfNull(product.brand),
-    normalizedSearchText: normalizeStorefrontCacheSearch(
+    normalizedSearchText: normalizeStorefrontSearch(
       '${product.name} ${product.category.name} ${product.brand ?? ''}',
     ),
     priceClp: product.priceClp,
@@ -1046,48 +1047,12 @@ class DriftStorefrontCacheRepository implements StorefrontCacheRepository {
 
   String _searchScope(String query, String? categorySlug) =>
       'search|category=${categorySlug ?? '-'}|query='
-      '${normalizeStorefrontCacheSearch(query)}';
+      '${normalizeStorefrontSearch(query)}';
 
   static const _homeScope = 'home';
   static const _homeFeaturedScope = 'home:featured';
   static const _homeOffersScope = 'home:offers';
   static const _categoriesScope = 'categories';
-}
-
-String normalizeStorefrontCacheSearch(String value) {
-  const replacements = <String, String>{
-    'á': 'a',
-    'à': 'a',
-    'ä': 'a',
-    'â': 'a',
-    'ã': 'a',
-    'é': 'e',
-    'è': 'e',
-    'ë': 'e',
-    'ê': 'e',
-    'í': 'i',
-    'ì': 'i',
-    'ï': 'i',
-    'î': 'i',
-    'ó': 'o',
-    'ò': 'o',
-    'ö': 'o',
-    'ô': 'o',
-    'õ': 'o',
-    'ú': 'u',
-    'ù': 'u',
-    'ü': 'u',
-    'û': 'u',
-    'ñ': 'n',
-    'ç': 'c',
-  };
-  final collapsed = value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
-  final result = StringBuffer();
-  for (final rune in collapsed.runes) {
-    final character = String.fromCharCode(rune);
-    result.write(replacements[character] ?? character);
-  }
-  return result.toString();
 }
 
 DateTime _utcNow() => DateTime.now().toUtc();

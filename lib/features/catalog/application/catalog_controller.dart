@@ -13,6 +13,7 @@ import '../../storefront/cache/storefront_cache_repository.dart';
 import '../../storefront/domain/storefront_failure.dart';
 import '../../storefront/domain/storefront_models.dart';
 import '../../storefront/domain/storefront_repository.dart';
+import '../../storefront/domain/storefront_search.dart';
 import 'search_assist_controller.dart';
 
 const _criteriaUnset = Object();
@@ -974,7 +975,8 @@ class CatalogController extends Notifier<CatalogState> {
         categorySlug: criteria.categorySlug,
         cancellation: cancellation,
       );
-      if (page.query != query) {
+      if (normalizeStorefrontSearch(page.query) !=
+          normalizeStorefrontSearch(query)) {
         throw const StorefrontFailure(
           StorefrontFailureKind.invalidPayload,
           code: 'search_query_mismatch',

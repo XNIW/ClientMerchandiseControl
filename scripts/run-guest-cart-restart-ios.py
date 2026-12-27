@@ -10,8 +10,10 @@ import json
 from pathlib import Path
 import shutil
 import signal
+import sys
 import tempfile
 import time
+import uuid
 
 
 def module(name, filename):
@@ -23,12 +25,58 @@ def module(name, filename):
 
 ADDRESS = module('cmc_guest_cart_ios_owner', 'run-address-journal-ios.py')
 CART = module('cmc_guest_cart_receipt', 'run-guest-cart-restart-android.py')
+ROOT = Path(__file__).resolve().parent.parent
+BUNDLE = Path('build/ios/iphonesimulator/Runner.app')
+
+
+def build_command(run_id):
+    return ['flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub',
+            '--target=' + CART.TARGET, '--dart-define=' + CART.RUN_DEFINE + '=' + run_id]
+
+
+def manifest(record, revision, app):
+    if (not app.is_dir() or app.is_symlink() or not (app / 'Runner').is_file() or
+            revision != record['ownerContext']['GITHUB_SHA'] or
+            record.get('readinessMethod') != ADDRESS.IOS.OWNED_DESCRIPTOR):
+        raise ValueError('bundle o revisione guest non qualificati')
+    return {'runId': str(uuid.UUID(hex=record['nonce'])), 'revision': revision,
+            'target': CART.TARGET, 'bundleSha256': ADDRESS.bundle_digest(app)}
+
+
+def build_before_readiness(owner):
+    record = owner.require_descriptor_context(owner.record['device'])
+    revision = owner.command(['git', 'rev-parse', 'HEAD'], 15, capture=True).strip()
+    if (not owner.owns_receipt or not ADDRESS.re.fullmatch(r'[0-9a-f]{40}', revision) or
+            revision != record['ownerContext']['GITHUB_SHA'] or 'guestCartBuild' in record):
+        raise ADDRESS.IOS.Failure(2, 'identità build guest non verificabile')
+    run_id = str(uuid.UUID(hex=record['nonce']))
+    owner.command(build_command(run_id), 600)
+    record['guestCartBuild'] = manifest(record, revision, ROOT / BUNDLE)
+
+
+def prepare(argv):
+    return ADDRESS.IOS.main(argv, before_readiness=build_before_readiness)
 
 
 class IosGuestCartRunner(ADDRESS.IosJournalRunner):
-    def __init__(self, repository, owner_receipt):
+    def __init__(self, repository, owner_receipt, *, prepared=False):
         super().__init__(repository, owner_receipt)
         self.output = self.repository / 'build/task054/ios-guest-cart-restart'
+        self.prepared = prepared
+
+    def obtain_bundle(self):
+        app = self.repository / BUNDLE
+        if self.prepared:
+            expected = manifest(self.owner.record, self.revision, app)
+            if self.owner.record.get('guestCartBuild') != expected:
+                raise ADDRESS.Failure(self.phase, 2, 'build guest assente o variata')
+            self.run_id = expected['runId']
+            self.results['guestCartBuild'] = expected
+        elif 'guestCartBuild' in self.owner.record:
+            raise ADDRESS.Failure(self.phase, 2, 'build già presente, ricompilazione vietata')
+        else:
+            self.command(build_command(self.run_id), 600)
+        return app
 
     def read_fixture(self, phase, process_id, seed_pid):
         self.phase = 'cart-' + phase
@@ -68,9 +116,7 @@ class IosGuestCartRunner(ADDRESS.IosJournalRunner):
         self.private = Path(tempfile.mkdtemp(prefix='cmc-ios-guest-cart-',
             dir=self.environment.get('RUNNER_TEMP')))
         self.phase = 'cart-build'
-        self.command(['flutter', 'build', 'ios', '--simulator', '--debug', '--no-pub',
-            '--target=' + CART.TARGET, '--dart-define=' + CART.RUN_DEFINE + '=' + self.run_id], 600)
-        app = self.repository / 'build/ios/iphonesimulator/Runner.app'
+        app = self.obtain_bundle()
         self.phase = 'cart-install-once'
         _, inventory = self.simctl(['listapps', self.serial])
         _, converted = self.command(['plutil', '-convert', 'json', '-o', '-', '--', '-'],
@@ -80,7 +126,8 @@ class IosGuestCartRunner(ADDRESS.IosJournalRunner):
             raise ADDRESS.Failure(self.phase, 1, 'inventory non valido o package già presente')
         self.simctl(['install', self.serial, str(app)], 60)
         identity = self.identity()
-        if identity['bundle_sha256'] != ADDRESS.bundle_digest(app):
+        if (identity['bundle_sha256'] != ADDRESS.bundle_digest(app) or
+                (self.prepared and identity['bundle_sha256'] != self.results['guestCartBuild']['bundleSha256'])):
             raise ADDRESS.Failure(self.phase, 1, 'bundle installato diverso dalla build')
         self.results['app_identity'] = identity
         # launch riusa soltanto PID/executable e log privati del runner esistente;
@@ -148,10 +195,12 @@ class IosGuestCartRunner(ADDRESS.IosJournalRunner):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:2] == ['prepare']:
+        raise SystemExit(prepare(sys.argv[1:]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--owner-receipt', required=True)
+    parser.add_argument('--prepared', action='store_true')
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, ADDRESS.ANDROID.OWNED.interrupted)
     signal.signal(signal.SIGINT, ADDRESS.ANDROID.OWNED.interrupted)
-    raise SystemExit(IosGuestCartRunner(Path(__file__).resolve().parent.parent,
-        options.owner_receipt).run())
+    raise SystemExit(IosGuestCartRunner(ROOT, options.owner_receipt, prepared=options.prepared).run())

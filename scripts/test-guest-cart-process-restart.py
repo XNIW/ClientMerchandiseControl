@@ -25,6 +25,7 @@ def module(name, filename):
 
 A = module('guest_cart_android_under_test', 'run-guest-cart-restart-android.py')
 I = module('guest_cart_ios_under_test', 'run-guest-cart-restart-ios.py')
+BASE = module('guest_owner_fixture', 'test-task054-ios-owned.py')
 RUN_ID = 'f0540000-0000-4000-8000-000000000002'
 
 
@@ -141,6 +142,95 @@ class GuestCartReceiptTest(unittest.TestCase):
             self.assertEqual(address.read_text(), 'preserve address evidence')
             self.assertEqual(runner.results, {})
             self.assertFalse((runner.output / 'recover.json').exists())
+
+
+class GuestIosBuildTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.app = self.root / 'build/ios/iphonesimulator/Runner.app'
+        self.sha = 'a' * 40
+        self.owner = self.root / 'owned.json'
+
+    def prepare(self, failed=None):
+        fixture = BASE.Fixture(self.root)
+        env = dict(zip(I.ADDRESS.IOS.OWNER_CONTEXT, ('123', '1', 'ios-guest-cart', self.sha)))
+
+        def command(runner, args, timeout, capture=False):
+            if args[0] == 'git':
+                return self.sha
+            if args[0] == 'flutter':
+                self.assertTrue(json.loads(self.owner.read_text())['bootstatusCompleted'])
+                self.assertEqual(timeout, 600)
+                self.app.mkdir(parents=True)
+                (self.app / 'Runner').write_bytes(b'fixture')
+            if args[:3] == ['xcrun', 'simctl', 'spawn']:
+                self.assertEqual(args[-2:], ['launchctl', 'managerpid'])
+                self.assertTrue(0 < timeout <= 30)
+            if args[0] == failed or (args[0] == 'xcrun' and args[2] == failed):
+                raise I.ADDRESS.IOS.Failure(124, 'guasto sintetico')
+            value = fixture.command(runner, args, timeout, capture)
+            return '1' if args[2] == 'spawn' else value
+
+        with patch.dict(os.environ, env, clear=True), patch.object(I, 'ROOT', self.root), \
+             patch.object(I.ADDRESS.IOS.signal, 'signal'), \
+             patch.object(I.ADDRESS.IOS.IosOwnedRunner, 'command', command), \
+             patch.object(I.ADDRESS.IOS.IosOwnedRunner, 'check_owned_descriptor',
+                          lambda runner, device: command(runner,
+                              ['xcrun', 'simctl', 'spawn', device, 'launchctl', 'managerpid'], 30)):
+            code = I.prepare(['prepare', '--receipt', str(self.owner), '--headless',
+                              '--readiness-attestation', 'owned-descriptor-launchd', '--trace-processes'])
+        return code, fixture
+
+    def test_build_after_boot_before_launchd_then_verify_without_another_build(self):
+        code, fixture = self.prepare()
+        self.assertEqual(code, 0)
+        commands = [args[2] if args[0] == 'xcrun' else args[0] for args, _ in fixture.calls]
+        self.assertEqual(commands[-3:], ['bootstatus', 'flutter', 'spawn'])
+        self.assertEqual(commands.count('flutter'), 1)
+        runner = I.IosGuestCartRunner(self.root, self.owner, prepared=True)
+        runner.owner.record = json.loads(self.owner.read_text())
+        runner.revision = self.sha
+        with patch.object(runner, 'command') as cmd:
+            runner.obtain_bundle()
+            cmd.assert_not_called()
+        self.assertIn('--dart-define=' + A.RUN_DEFINE + '=' + runner.run_id,
+                      next(args for args, _ in fixture.calls if args[0] == 'flutter'))
+
+    def test_build_or_spawn_failure_stops_and_cleans_owned_device(self):
+        for failure in ('flutter', 'spawn'):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                self.root = Path(directory)
+                self.owner = self.root / 'owned.json'
+                self.app = self.root / 'build/ios/iphonesimulator/Runner.app'
+                code, fixture = self.prepare(failure)
+                self.assertEqual(code, 124)
+                self.assertFalse(fixture.exists)
+                self.assertEqual(json.loads(self.owner.read_text())['cleanup'], 'PASS')
+                self.assertFalse(any('install' in c for c, _ in fixture.calls))
+
+    def test_missing_or_changed_build_stops_without_rebuild_or_install(self):
+        self.assertEqual(self.prepare()[0], 0)
+        for key in ('missing', 'revision', 'target', 'runId', 'bundleSha256', 'binary'):
+            with self.subTest(key=key):
+                runner = I.IosGuestCartRunner(self.root, self.owner, prepared=True)
+                record = json.loads(self.owner.read_text())
+                if key == 'missing':
+                    del record['guestCartBuild']
+                elif key == 'binary':
+                    (self.app / 'Runner').write_bytes(b'changed')
+                else:
+                    record['guestCartBuild'][key] = 'divergente'
+                runner.owner.record = record
+                with patch.object(runner, 'check_owner'), patch.object(runner, 'simctl') as sim, \
+                     patch.object(runner, 'command', return_value=(0, self.sha)) as cmd:
+                    self.assertNotEqual(runner.run(), 0)
+                    self.assertEqual(cmd.call_count, 1)
+                    sim.assert_not_called()
+                for path in runner.output.iterdir():
+                    path.unlink()
+                runner.output.rmdir()
 
 
 class GuestPrepareTraceRetentionTest(unittest.TestCase):
@@ -327,6 +417,8 @@ class GuestPrepareTraceRetentionTest(unittest.TestCase):
         self.assertNotIn('|| true', ios)
         prepare = ios.split('      - name: Prepare a new owned Simulator headless\n', 1)[1].split('      - name:', 1)[0]
         self.assertIn('id: owned_prepare', prepare)
+        self.assertIn('python3 scripts/run-guest-cart-restart-ios.py prepare', prepare)
+        self.assertIn('--prepared', ios.split('Seed terminate and restore guest cart')[1])
         self.assertIn('--headless', prepare)
         self.assertIn('--readiness-attestation owned-descriptor-launchd --trace-processes', prepare)
         self.assertNotIn('set +e', prepare)

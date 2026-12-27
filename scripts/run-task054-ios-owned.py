@@ -329,6 +329,7 @@ class IosOwnedRunner:
         self.process_cleanup_failed = False
         self.observed_device_state = None
         self.observe_bootstatus = False
+        self.before_readiness = None
 
     def interrupted(self, signum, _frame):
         if self.phase == 'process_cleanup':
@@ -769,6 +770,10 @@ class IosOwnedRunner:
         if readiness_attestation != 'inventory' or observe_descriptor:
             self.record['bootstatusCompleted'] = True
             self.persist()
+        if self.before_readiness is not None:
+            # Solo il guest può anticipare la propria build. La verifica del
+            # dispositivo e il suo budget restano interamente successivi.
+            self.before_readiness(self)
         if observe_descriptor:
             try:
                 self.record['ownedDescriptorObservation'] = owned_descriptor_observation(self.record)
@@ -958,7 +963,7 @@ class IosOwnedRunner:
             raise primary
 
 
-def main(argv=None):
+def main(argv=None, *, before_readiness=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest='action', required=True)
     prepare = subcommands.add_parser('prepare')
@@ -989,6 +994,12 @@ def main(argv=None):
     if standalone:
         receipt = Path(tempfile.mkdtemp(prefix='cmc-ios-owned-')) / 'receipt.json'
     runner = IosOwnedRunner(receipt)
+    if before_readiness is not None:
+        if (options.action != 'prepare' or not options.headless or not options.trace_processes or
+                options.readiness_attestation != OWNED_DESCRIPTOR or options.observe_bootstatus or
+                options.observe_readiness or options.observe_owned_descriptor):
+            parser.error('build guest solo per prepare headless con traccia passiva e launchd')
+        runner.before_readiness = before_readiness
     for signum in (signal.SIGTERM, signal.SIGINT):
         signal.signal(signum, runner.interrupted)
     trace_context = contextlib.nullcontext()

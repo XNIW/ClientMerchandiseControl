@@ -133,7 +133,7 @@ jobs:
         id: owned_prepare
         run: |
           mkdir -p build/task054
-          python3 scripts/run-task054-ios-owned.py prepare \
+          python3 scripts/run-guest-cart-restart-ios.py prepare \
             --receipt build/task054/ios-guest-cart-owned-receipt.json --headless \
             --readiness-attestation owned-descriptor-launchd --trace-processes
       - name: Retain bounded passive prepare trace
@@ -226,7 +226,7 @@ jobs:
           PY
       - name: Seed terminate and restore guest cart without VM transport
         run: >-
-          python3 scripts/run-guest-cart-restart-ios.py
+          python3 scripts/run-guest-cart-restart-ios.py --prepared
           --owner-receipt build/task054/ios-guest-cart-owned-receipt.json
       - name: Clean up the owned guest cart Simulator
         if: always()

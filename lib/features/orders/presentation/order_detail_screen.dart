@@ -728,17 +728,27 @@ class _DeliveryTrackingCard extends StatelessWidget {
       );
     }
 
+    final live =
+        ownerAuthenticated &&
+        state.isForeground &&
+        state.status == DeliveryTrackingStatus.ready &&
+        detail.status == CustomerOrderStatus.outForDelivery &&
+        snapshot.hasFreshLiveLocation;
     final modeLabel = switch (snapshot.trackingMode) {
       DeliveryTrackingMode.statusOnly => l10n.deliveryTrackingModeStatusOnly,
       DeliveryTrackingMode.externalCarrier =>
         l10n.deliveryTrackingModeExternalCarrier,
-      DeliveryTrackingMode.liveCourier => l10n.deliveryTrackingModeLiveCourier,
+      DeliveryTrackingMode.liveCourier when live =>
+        l10n.deliveryTrackingModeLiveCourier,
+      DeliveryTrackingMode.liveCourier => l10n.deliveryTrackingModeStatusOnly,
     };
     final freshnessLabel =
         _isPreDeliveryCustomerOrderStatus(detail.status) &&
             snapshot.trackingMode == DeliveryTrackingMode.liveCourier
         ? l10n.deliveryTrackingLiveWaiting
         : switch (snapshot.freshness) {
+            DeliveryTrackingFreshness.fresh when !live =>
+              l10n.deliveryTrackingStale,
             DeliveryTrackingFreshness.fresh => l10n.deliveryTrackingFresh,
             DeliveryTrackingFreshness.stale => l10n.deliveryTrackingStale,
             DeliveryTrackingFreshness.ended => l10n.deliveryTrackingEnded,
@@ -749,6 +759,8 @@ class _DeliveryTrackingCard extends StatelessWidget {
             DeliveryTrackingFreshness.unavailable =>
               l10n.deliveryTrackingModeStatusOnly,
           };
+    final stale =
+        !live && snapshot.trackingMode == DeliveryTrackingMode.liveCourier;
     final semanticLabel = [
       l10n.deliveryTrackingTitle,
       modeLabel,
@@ -786,10 +798,10 @@ class _DeliveryTrackingCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Icon(
-                    snapshot.freshness == DeliveryTrackingFreshness.stale
+                    stale
                         ? Icons.location_off_outlined
                         : Icons.location_on_outlined,
-                    color: snapshot.freshness == DeliveryTrackingFreshness.stale
+                    color: stale
                         ? Theme.of(context).colorScheme.error
                         : Theme.of(context).colorScheme.primary,
                   ),
@@ -821,8 +833,7 @@ class _DeliveryTrackingCard extends StatelessWidget {
               DeliveryLiveMap(
                 snapshot: snapshot,
                 ownerAuthenticated: ownerAuthenticated,
-                orderStatusCompatible:
-                    detail.status == CustomerOrderStatus.outForDelivery,
+                orderStatusCompatible: live,
                 semanticsLabel: l10n.deliveryTrackingMapSemantics(
                   customerOrderStatusLabel(l10n, detail.status),
                   lastUpdatedLabel,
@@ -889,7 +900,10 @@ class _DeliveryTrackingCard extends StatelessWidget {
                 ),
               ],
               if (!snapshot.isTerminal &&
-                  (!mapConfigured || !snapshot.hasFreshLiveLocation)) ...[
+                  (!mapConfigured ||
+                      !live ||
+                      snapshot.storeCoordinate == null ||
+                      snapshot.destinationCoordinate == null)) ...[
                 const SizedBox(height: AppSpacing.sm),
                 _refreshButton(l10n),
               ],

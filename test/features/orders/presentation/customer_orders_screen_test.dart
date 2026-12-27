@@ -6,6 +6,7 @@ import 'package:client_merchandise_control/app/theme/app_theme.dart';
 import 'package:client_merchandise_control/features/auth/domain/authenticated_customer.dart';
 import 'package:client_merchandise_control/features/delivery_tracking/application/delivery_tracking_providers.dart';
 import 'package:client_merchandise_control/features/delivery_tracking/application/delivery_map_adapter.dart';
+import 'package:client_merchandise_control/features/delivery_tracking/data/supabase_delivery_tracking_repository.dart';
 import 'package:client_merchandise_control/features/delivery_tracking/domain/delivery_tracking_failure.dart';
 import 'package:client_merchandise_control/features/delivery_tracking/domain/delivery_tracking_models.dart';
 import 'package:client_merchandise_control/features/delivery_tracking/presentation/delivery_live_map.dart';
@@ -520,6 +521,7 @@ void _registerOrderScreenTests() {
         tester,
         find.text('La ubicación no se está actualizando'),
       );
+      expect(find.text('Repartidor en vivo'), findsNothing);
       expect(find.byIcon(Icons.location_off_outlined), findsOneWidget);
       expect(find.byKey(const ValueKey('delivery-live-map')), findsNothing);
       expect(
@@ -530,6 +532,75 @@ void _registerOrderScreenTests() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  for (final locale in const [
+    Locale('es', 'CL'),
+    Locale('it'),
+    Locale('en'),
+    Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans'),
+  ]) {
+    testWidgets('tracking 200% scade senza eventi e riprende in $locale', (
+      tester,
+    ) async {
+      var now = trackingTestNow;
+      final tracking = FakeDeliveryTrackingRepository()
+        ..snapshot = trackingLiveSnapshot(
+          orderId: orderTestOrder,
+          orderStatusVersion: 2,
+        );
+      final harness = _Harness(
+        repository: FakeCustomerOrderRepository()
+          ..detailOutcomes.add(
+            orderTestDetail(
+              status: CustomerOrderStatus.outForDelivery,
+              version: 2,
+              fulfillmentMode: CustomerOrderFulfillmentMode.delivery,
+            ),
+          ),
+        trackingRepository: tracking,
+        trackingClock: () => now,
+        initialLocation: AppRoutes.orderLocation(orderTestOrder),
+      );
+      addTearDown(harness.dispose);
+      addTearDown(tracking.stream.close);
+      await tester.pumpWidget(
+        harness.app(locale: locale, textScaler: const TextScaler.linear(2)),
+      );
+      final card = find.byKey(const ValueKey('delivery-tracking-card'));
+      await _pumpUntil(tester, card);
+      final l = AppLocalizations.of(tester.element(card));
+      final live = find.text(l.deliveryTrackingModeLiveCourier);
+      String? label() => tester.widget<Semantics>(card).properties.label;
+      await _pumpUntil(tester, live);
+      expect(label(), contains(l.deliveryTrackingModeLiveCourier));
+      now = now.add(const Duration(seconds: 120));
+      await tester.pump(const Duration(seconds: 120));
+      await _pumpUntil(tester, find.text(l.deliveryTrackingStale));
+      expect(live, findsNothing);
+      expect(label(), isNot(contains(l.deliveryTrackingModeLiveCourier)));
+      expect(label(), contains(l.deliveryTrackingStale));
+      expect(
+        find.byKey(const ValueKey('delivery-tracking-retry')),
+        findsOneWidget,
+      );
+      final next = trackingLivePayload(
+        orderId: orderTestOrder,
+        orderStatusVersion: 2,
+        version: 5,
+      );
+      for (final field in ['serverTime', 'receivedAt', 'observedAt']) {
+        next[field] = now.toIso8601String();
+      }
+      tracking.stream.add(parseDeliveryTrackingSnapshot(next));
+      await _pumpUntil(tester, live);
+      tracking.stream.add(tracking.snapshot.withoutPreciseLocation());
+      await tester.pump();
+      await tester.pump();
+      expect(live, findsOneWidget);
+      expect(label(), contains(l.deliveryTrackingModeLiveCourier));
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'statusOnly, externalCarrier e stato pre-delivery non creano la mappa',
@@ -553,7 +624,7 @@ void _registerOrderScreenTests() {
             orderStatusVersion: 2,
             orderStatus: 'ready',
           ),
-          label: 'Repartidor en vivo',
+          label: 'Actualizaciones de estado',
         ),
       ];
 
@@ -883,6 +954,7 @@ final class _Harness {
     DeliveryMapConfiguration? mapConfiguration,
     DeliveryMapAdapterFactory? mapAdapterFactory,
     DeliveryMapSurfaceBuilder? mapSurfaceBuilder,
+    DateTime Function()? trackingClock,
     String initialLocation = AppRoutes.ordersLocation,
   }) : container = ProviderContainer(
          overrides: [
@@ -903,7 +975,7 @@ final class _Harness {
              trackingCache ?? MemoryDeliveryTrackingCache(),
            ),
            deliveryTrackingClockProvider.overrideWithValue(
-             () => trackingTestNow,
+             trackingClock ?? () => trackingTestNow,
            ),
            deliveryTrackingPollIntervalProvider.overrideWithValue(
              const Duration(hours: 1),

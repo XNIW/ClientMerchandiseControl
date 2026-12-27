@@ -12,6 +12,7 @@ import 'package:client_merchandise_control/app/router/app_routes.dart';
 import 'package:client_merchandise_control/features/after_sales/application/customer_after_sales_controller.dart';
 import 'package:client_merchandise_control/features/after_sales/domain/customer_after_sales_models.dart';
 import 'package:client_merchandise_control/features/after_sales/domain/customer_after_sales_repository.dart';
+import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_providers.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -37,6 +38,14 @@ void main() {
             appConfigProvider.overrideWith((ref) => ref.watch(config)),
             backendReadinessRepositoryProvider.overrideWithValue(
               const _NoNetworkReadiness(),
+            ),
+            // Il cambio negozio mantiene la sessione. La Home richiede il
+            // contesto del nuovo negozio mentre la lettura del file è sospesa.
+            deliveryContextRepositoryProvider.overrideWithValue(
+              Task054DeliveryRepository(Task054VisualState.empty),
+            ),
+            deliveryContextCacheProvider.overrideWithValue(
+              Task054DeliveryCache(),
             ),
             customerAfterSalesRepositoryProvider.overrideWithValue(repository),
           ],

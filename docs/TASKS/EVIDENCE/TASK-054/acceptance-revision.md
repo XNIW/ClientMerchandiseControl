@@ -2,6 +2,14 @@
 
 Nuova revisione autorizzata dal mandato successivo del 2026-09-28. Non ricostruisce né certifica retroattivamente E2E-01…25: la loro provenance assente e lo stato storico BLOCKED restano nel task. Fonti: TASK-050–053, CA del nuovo emendamento TASK-054, test Client/Admin indicati. La ricerca mirata già registrata non è stata ripetuta. Questa matrice deve essere approvata dai reviewer prima del closeout.
 
+## Verifica del 27 dicembre 2026
+
+Il [rapporto aggiornato](verifica-client-2026-12-27.md) separa il guest TEST,
+lo stack Admin isolato, i percorsi simulati e i gate esterni. R01 segue le
+57 RPC effettive del manifest. Rispetto alle 55 storiche include anche
+`customer_address_create_v3` e `customer_address_create_reconcile_v3`.
+Restano obbligatori i controlli dell'ambiente condiviso.
+
 ## Copertura parziale del 26 dicembre 2026
 
 La [matrice dei percorsi cliente](verifica-client-2026-12-26.md) collega R01–R30
@@ -55,10 +63,10 @@ Ogni esecuzione deve registrare SHA Client/Admin, build/config hash, versione OS
 ## E2E-054-R01 — Ingresso guest e capacità effettive
 
 - **Fonte/requisito:** TASK-054 CA-O1; manifest RPC.
-- **Precondizioni:** Guest, configurazione staging approvata e 55 contratti presenti.
+- **Precondizioni:** Guest, configurazione staging approvata e 57 contratti presenti.
 - **Setup:** protocollo comune; fixture specifiche descritte nelle precondizioni.
 - **Passi:** Avviare senza sessione; Home/catalogo/dettaglio; confrontare risposta readiness con metadata live; ripetere con RPC assente nel transport controllato.
-- **Atteso/assert:** Nessun accesso inventory; capacità assente produce errore esplicito, mai lista vuota/successo. Assert su 55 firme/grants/body/history e UI readiness.
+- **Atteso/assert:** Nessun accesso inventory; capacità assente produce errore esplicito, mai lista vuota/successo. Assert su 57 firme/grants/body/history e UI readiness.
 - **Test correlati:** `integration_test/backend_readiness_smoke_test.dart; test/features/shell/backend_readiness_banner_test.dart`.
 - **Teardown:** protocollo comune, rollback SQL quando applicabile.
 - **Piattaforma/ambiente:** Android+iOS; staging + deterministico.

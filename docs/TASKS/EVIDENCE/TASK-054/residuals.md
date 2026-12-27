@@ -1,5 +1,16 @@
 # TASK-054 — Registro unico dei residui operativi
 
+## Stato del 27 dicembre 2026
+
+[Percorsi, conteggi e ripresa](verifica-client-2026-12-27.md).
+R13–14 PASS su server effimero con processi nativi. In TEST condiviso
+il guest raggiunge catalogo e checkout. Mancano offerta attiva, opzioni
+di ritiro, zone e slot nel negozio osservato. Verificare anzitutto lo
+schema con il servizio readonly. Sono ancora richiesti identità, provider
+e binding PKCE, negozi isolati e revisione dei conteggi. Le prove con
+dispositivi fisici, provider e canali firmati restano distinte.
+Il journal indirizzi iOS è distinto dal carrello e dal recupero ordine.
+
 ## Stato del 26 dicembre 2026
 
 [Percorsi verificati e limiti](verifica-client-2026-12-26.md). La PR 35 risulta

@@ -14,14 +14,12 @@
 - **Release train**: CLIENT_COMMERCE_JOURNEY_COMPLETION
 - **Stato release train**: OPERATIONAL_COMPLETION
 - **Review integrata**: BLOCKED — gate nativi/live distinti; QUALITY-RR-01 chiuso
-- **Prossima azione autorizzata**: riprendere R13–14 su TEST quando saranno
-  disponibili configurazione valida, account e shop sintetici e verifica degli
-  effetti lato server. [Rapporto Client](TASKS/EVIDENCE/TASK-054/verifica-client-2026-12-26.md)
+- **Prossima azione autorizzata**: qualificare il servizio TEST con la
+  connessione readonly e ripetere R13–14 su shop e identità sintetiche.
+  [Verifica del 27 dicembre](TASKS/EVIDENCE/TASK-054/verifica-client-2026-12-27.md)
   e [registro residui](TASKS/EVIDENCE/TASK-054/residuals.md).
-  La diagnosi del 17 ottobre è storica. La CI push 50339120851 su 6dce9033
-  ha eseguito il journal indirizzi iOS. Nessun deploy o cambio produzione.
-  La re-review R03-DC ha verificato l'isolamento della destinazione in caso
-  di revoca, riavvio e cambio rapido di account su fixture.
+  L'acquisto su Android e iOS con server effimero è riuscito. L'ambiente
+  condiviso resta da qualificare. Nessun deploy o cambio produzione.
 
 ## Repository coinvolti
 

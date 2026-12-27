@@ -2572,3 +2572,26 @@ ha ripetuto i 29 test del ciclo di vita, i due casi UI di riapertura e Home
 e il controllo del diff, tutti con exit 0. Review integrata BLOCKED. La
 rimozione fisica dei dati su un supporto guasto resta non attestabile.
 R03 e R25 autenticati richiedono ancora TEST.
+
+## Decisione del 27 dicembre 2026
+
+Il mandato del 27 dicembre autorizza FIX e REVIEW in continuità, integrazione
+ordinaria su main e controllo CI. La deroga riguarda il Client. Restano esclusi
+deploy, operazioni fiscali e variazioni degli ambienti condivisi.
+
+## FIX del 27 dicembre — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Correzioni e test in [verifica Client](EVIDENCE/TASK-054/verifica-client-2026-12-27.md).
+Acquisto da schermate a server isolato e ritorno su entrambe le piattaforme,
+con dieci ordini riletti e risorse effimere rimosse. La prova TEST guest non
+soddisfa il requisito di un'offerta attiva. Invariati i prerequisiti per
+scritture condivise, firma e provider.
+
+## Re-review del 27 dicembre — CODEX_REVIEW_BLOCKED
+
+Le review indipendenti hanno richiesto interventi su retry, lettura dopo
+replay, righe guest rifiutate, primo accesso offline, arresto del processo
+e pulizia del runner. Re-review APPROVED sui relativi diff, incluso il
+catalogo di `84e90df`. Nessun P0/P1/P2 residuo rilevato nel perimetro di
+codice esaminato. Review integrata BLOCKED sui gate R ancora aperti. Il
+task rimane in REVIEW e il progetto ACTIVE.

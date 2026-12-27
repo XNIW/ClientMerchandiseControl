@@ -1,5 +1,16 @@
 # AI worklog
 
+## 2026-12-27 — TASK-054, recupero ordine e server locale
+
+- Base `9eb302c4`. Dieci acquisti su Android e iOS con server locale e
+  confronto Admin in `c63ee4c`. Verifiche separate del guest TEST.
+- `20818c6` limita il tracking live alla posizione fresca. `376b4d7` chiude
+  la riapertura del carrello ospite dopo il primo accesso offline. `84e90df`
+  evita una pagina di catalogo in più durante il rimbalzo iOS.
+- Review indipendenti e re-review dei fix, handoff
+  `CODEX_FIX_BLOCKED_TO_RE_REVIEW` e `CODEX_REVIEW_BLOCKED` sui gate integrati.
+  [Matrice ed esiti](TASKS/EVIDENCE/TASK-054/verifica-client-2026-12-27.md).
+
 ## 2026-12-26 — TASK-054, riapertura di una destinazione revocata
 
 - Review R03-DC, CHANGES_REQUIRED per il recupero dei dati della sessione

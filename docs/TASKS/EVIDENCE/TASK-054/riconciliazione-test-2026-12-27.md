@@ -12,7 +12,7 @@ storiche. Nessun deploy.
 | Osservazione | RPC | Indici | Versioni richieste | Totale | Esito |
 |---|---:|---:|---:|---:|---|
 | Snapshot fornito, 07:37 UTC | 32/57 | 1/2 | 13/17 | 208 | FAIL |
-| Connettore TEST, 08:34 e 09:16 UTC | 32/57 | 1/2 | 13/17 | 208 | FAIL |
+| Connettore TEST, 08:34, 09:16, 10:17 e 11:10 UTC | 32/57 | 1/2 | 13/17 | 208 | FAIL |
 | Replica isolata con entrambe le unità 140F, prima | 32/57 | 1/2 | 13/17 | 166 | FAIL |
 | Replica dopo la correzione in avanti | 57/57 | 2/2 | 13/17 | 167 | FAIL sul registro |
 | Stack locale canonico | 57/57 | 2/2 | 17/17 | 217 | PASS |
@@ -245,7 +245,7 @@ requisito completo, compresi i prerequisiti di servizio e di distribuzione.
 | 04 | PASS intent v3, scelta, versione e CRUD locali | BLOCKED | Rilettura indirizzo e default dopo login |
 | 05 | PASS ricerca e pin simulati | BLOCKED | Geocoder TEST e consenso GPS |
 | 06 | PASS contesto e due modalità A/I locali | BLOCKED | Confrontare contesto salvato da due Client TEST |
-| 07 | PASS gestione fasce e costo locale | FAIL | Admin deve configurare punto, zona e slot, oggi 0/0/0 |
+| 07 | PASS gestione fasce, costo locale e cambio giorno nel fuso negozio A/I | FAIL | Admin deve configurare punto, zona e slot, oggi 0/0/0 |
 | 08 | PASS merge PostgREST e guest di base | BLOCKED | Merge autenticato con perdita ACK |
 | 09 | PASS carrello e variazioni di pubblicazione locali | BLOCKED | Variare stock e prezzo in TEST |
 | 10 | PASS ritiro A/I locale | BLOCKED | Pilota before, pagamento al ritiro e lettura Admin |
@@ -299,6 +299,39 @@ Review tecniche indipendenti e re-review APPROVED sui delta Client,
 inclusi i fix di sessione, indirizzo, riordino, cache, import e job
 Quality. Nessun P0/P1/P2 aperto sui diff esaminati. Il parere sul SQL
 copre la replica. Non autorizza l'applicazione condivisa.
+
+## R07 · Orari di ritiro e consegna
+
+Sullo SHA intermedio `eee6155e` la [CI](https://github.com/XNIW/ClientMerchandiseControl/actions/runs/52093615777)
+ha superato 7/7 al primo tentativo. Per il [carrello ospite](https://github.com/XNIW/ClientMerchandiseControl/actions/runs/52093630689)
+Android PASS, iOS BLOCKED dopo tre tentativi senza runner assegnato,
+zero step. La ricevuta è in `build/task054/eee6155e/esito-ci.md`.
+
+Nel frame Android `07-checkout-slot.png` l'etichetta libera annunciava le
+16–18, mentre gli istanti dello slot indicavano 00–02 nel fuso negozio.
+Riprodotto anche su una fascia 23–01 che cambia giorno, exit 1 prima
+della modifica. Su `8673ae5` Home, destinazione, carrello, checkout e
+dettaglio usano gli estremi strutturati, con UTC esplicito se manca il
+fuso. L'etichetta resta descrittiva. Data finale visibile se diversa.
+«Hoy» dipende dal giorno del negozio. Quattro localizzazioni allineate.
+Il preventivo restituisce solo `slotId`. Si distingue la scelta del cliente
+dall'orario della ricevuta. Per vincolare gli orari già al preventivo
+occorre uno snapshot o una versione dello slot nella RPC Admin.
+
+`flutter test --no-pub test/features/checkout/presentation/checkout_screen_test.dart --plain-name 'la fascia usa'`
+è la riproduzione minima. Nella re-review indipendente 94/94 test host,
+inclusi i due golden invariati, analisi e diff PASS. Su emulatore Android
+e simulatore iPhone 15 Pro Max, `python3 -B "$P/locale/fascia.py" "$device"`
+PASS 41/41 ciascuno, exit 0. Fixture UI con riordino, acquisto e recupero.
+I 32 ordini locali precedono questa modifica di presentazione.
+
+`bash scripts/check.sh` ripetuto sul codice di `8673ae5`, exit 0.
+369 test Python, 15 regressioni bridge OS, 101/101 governance, 21/21 casi
+negativi di architettura, formato e analisi. Flutter Mac 1.434 senza skip,
+5 × 14 resilienza, 11 prestazioni. Ricerca p95 1.355 µs su 25.000 righe.
+APK debug, Gradle con test già aggiornati e iOS simulatore PASS con lo
+stesso xcconfig circoscritto al simulatore su Xcode 27.3. La ricevuta del
+push e del carrello ospite viene conservata separatamente sullo SHA finale.
 
 ## Comandi di ripresa e limiti
 

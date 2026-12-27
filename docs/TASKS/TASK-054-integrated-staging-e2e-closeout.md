@@ -2618,3 +2618,15 @@ dal server isolato e preserva il retry della revoca. Nessuna modifica condivisa.
 Review tecniche distinte e re-review sui fix. I gate TEST rimangono
 obbligatori. La prova in replica non soddisfa il registro delle 17 revisioni
 né attesta il servizio readonly. Non viene assegnato DONE.
+
+## FIX R07 — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Corretto il P2 sull'orario della fascia. Vedi [riproduzione e prove](EVIDENCE/TASK-054/riconciliazione-test-2026-12-27.md).
+Il preventivo distingue la scelta dalla fascia definitiva della ricevuta.
+Il servizio TEST resta senza destinazioni e fasce acquistabili.
+
+## Re-review R07 — CODEX_REVIEW_BLOCKED
+
+Diff tecnico APPROVED dal reviewer indipendente, incluse le regressioni
+dei due giorni e i golden. Nessun P0/P1/P2 aperto sul delta. La review
+integrata resta BLOCKED per i gate condivisi e fisici.

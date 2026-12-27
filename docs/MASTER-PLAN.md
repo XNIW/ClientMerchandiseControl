@@ -19,8 +19,8 @@
   decisione sul registro, poi eseguire il pilota OAuth R13–14.
   [Prova isolata e blocchi del 27 dicembre](TASKS/EVIDENCE/TASK-054/riconciliazione-test-2026-12-27.md)
   e [registro residui](TASKS/EVIDENCE/TASK-054/residuals.md).
-  L'acquisto su Android e iOS con server effimero è riuscito. L'ambiente
-  condiviso resta da qualificare. Nessun deploy o cambio produzione.
+  Acquisto con server effimero e regressione R07 su Android e iOS superati.
+  L'ambiente condiviso resta da qualificare. Nessun deploy o cambio produzione.
 
 ## Repository coinvolti
 

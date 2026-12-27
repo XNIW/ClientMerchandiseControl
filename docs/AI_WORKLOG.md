@@ -1,5 +1,13 @@
 # AI worklog
 
+## 2026-12-27 — TASK-054, giorno e orario della fascia
+
+La lettura dei frame CI ha rivelato un orario descritto in modo errato.
+La fascia ora deriva dagli istanti nel fuso del negozio. Re-review
+tecnica APPROVED, 41/41 prove UI con fixture per piattaforma. [Prova,
+limite del preventivo e comandi](TASKS/EVIDENCE/TASK-054/riconciliazione-test-2026-12-27.md).
+Review integrata BLOCKED.
+
 ## 2026-12-27 — TASK-054, schema 140F e acquisto con promozione
 
 Da `2c7a30f3`, snapshot TEST in sola lettura, replay mirato su replica

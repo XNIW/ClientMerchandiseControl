@@ -18,7 +18,8 @@
   i due eventi TEST, decidere la provenienza e coordinare la riconciliazione
   con Admin e TASK-146 prima del pilota OAuth R13–14.
   [Prove del 28 dicembre e matrice](TASKS/EVIDENCE/TASK-054/pilota-2026-12-28.md)
-  e [registro residui](TASKS/EVIDENCE/TASK-054/residuals.md).
+  con il [riesame R26](TASKS/EVIDENCE/TASK-054/r26-2026-12-28.md)
+  e il [registro residui](TASKS/EVIDENCE/TASK-054/residuals.md).
   Acquisto con server effimero e regressione R07 su Android e iOS superati.
   L'ambiente condiviso resta da qualificare. Nessun deploy o cambio produzione.
 

@@ -496,7 +496,10 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
         final geocoder = ref.read(reverseGeocodingPortProvider);
         final resolved = geocoder.configured
             ? await geocoder
-                  .reverse(adjusted)
+                  .reverse(
+                    adjusted,
+                    stillCurrent: () => _currentScope(generation),
+                  )
                   .timeout(const Duration(seconds: 8))
             : null;
         if (!_currentScope(generation)) return;
@@ -559,7 +562,11 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
       try {
         final results = await ref
             .read(addressSearchPortProvider)
-            .search(generationQuery)
+            .search(
+              generationQuery,
+              stillCurrent: () =>
+                  _currentScope(scope) && request == _searchGeneration,
+            )
             .timeout(const Duration(seconds: 8));
         if (_currentScope(scope) && request == _searchGeneration) {
           setState(() => _suggestions = results.take(8).toList());

@@ -9,7 +9,10 @@ abstract interface class DeliveryAddressMapPort {
 abstract interface class AddressSearchPort {
   bool get configured;
 
-  Future<List<AddressSearchSuggestion>> search(String query);
+  Future<List<AddressSearchSuggestion>> search(
+    String query, {
+    bool Function()? stillCurrent,
+  });
 
   Future<ReverseGeocodedAddress?> resolve(AddressSearchSuggestion suggestion);
 }
@@ -17,7 +20,10 @@ abstract interface class AddressSearchPort {
 abstract interface class ReverseGeocodingPort {
   bool get configured;
 
-  Future<ReverseGeocodedAddress?> reverse(DeliveryCoordinate coordinate);
+  Future<ReverseGeocodedAddress?> reverse(
+    DeliveryCoordinate coordinate, {
+    bool Function()? stillCurrent,
+  });
 }
 
 abstract interface class CurrentLocationPort {

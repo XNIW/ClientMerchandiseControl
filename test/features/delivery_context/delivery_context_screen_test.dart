@@ -19,7 +19,10 @@ import 'package:client_merchandise_control/features/delivery_context/presentatio
 import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:client_merchandise_control/features/delivery_context/data/photon_address_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import '../checkout/checkout_test_support.dart';
 import '../account/customer_account_test_support.dart';
@@ -628,7 +631,7 @@ void main() {
     );
   }
 
-  Future<void> pump(WidgetTester tester, {_Search? search}) async {
+  Future<void> pump(WidgetTester tester, {AddressSearchPort? search}) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
@@ -667,6 +670,45 @@ void main() {
       {CustomerDeliveryMode.pickup},
     );
   });
+
+  for (final action in ['svuota', 'esci']) {
+    testWidgets('la richiesta sospesa non parte dopo $action', (tester) async {
+      final headers = Completer<http.StreamedResponse>();
+      var calls = 0;
+      final search = PhotonAddressProvider(
+        configuration: AddressProviderConfiguration.fromValues(
+          enabled: 'true',
+          approved: 'true',
+          endpoint: 'https://geo.example.org',
+        ),
+        timeout: const Duration(seconds: 1),
+        client: MockClient.streaming((_, _) async {
+          if (++calls == 1) return headers.future;
+          return http.StreamedResponse(const Stream.empty(), 503);
+        }),
+      );
+      addTearDown(search.dispose);
+      await pump(tester, search: search);
+      final field = find.byKey(const ValueKey('delivery-address-search'));
+      await tester.enterText(field, 'prima via');
+      await tester.pump(const Duration(milliseconds: 301));
+      await tester.pump(const Duration(seconds: 1));
+      await tester.enterText(field, 'seconda via');
+      await tester.pump(const Duration(milliseconds: 301));
+      await tester.pump();
+      expect(calls, 1);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      if (action == 'esci') {
+        await tester.pumpWidget(const SizedBox.shrink());
+      } else {
+        await tester.enterText(field, '');
+      }
+      await tester.pump();
+      headers.complete(http.StreamedResponse(const Stream.empty(), 200));
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+    });
+  }
 
   testWidgets('cancellare una query pendente arresta il feedback di ricerca', (
     tester,
@@ -785,7 +827,10 @@ class _ResolvedSearch implements AddressSearchPort {
   @override
   bool get configured => true;
   @override
-  Future<List<AddressSearchSuggestion>> search(String query) async => const [
+  Future<List<AddressSearchSuggestion>> search(
+    String query, {
+    bool Function()? stillCurrent,
+  }) async => const [
     AddressSearchSuggestion(
       displayText: 'Dirección resuelta sintética',
       providerPlaceId: 'fixture-place',
@@ -890,8 +935,10 @@ class _Search implements AddressSearchPort {
   @override
   bool get configured => true;
   @override
-  Future<List<AddressSearchSuggestion>> search(String query) =>
-      responses.removeAt(0);
+  Future<List<AddressSearchSuggestion>> search(
+    String query, {
+    bool Function()? stillCurrent,
+  }) => responses.removeAt(0);
   @override
   Future<ReverseGeocodedAddress?> resolve(
     AddressSearchSuggestion suggestion,

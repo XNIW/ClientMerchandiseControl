@@ -1,4 +1,6 @@
-import 'package:http/http.dart' as http;
+import 'dart:io';
+
+import 'package:http/io_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -59,7 +61,9 @@ final photonAddressProvider = Provider<PhotonAddressProvider>((ref) {
   ref.watch(deliveryContextIdentityProvider);
   final provider = PhotonAddressProvider(
     configuration: ref.watch(addressProviderConfigurationProvider),
-    client: http.Client(),
+    client: IOClient(
+      HttpClient()..connectionTimeout = const Duration(seconds: 6),
+    ),
   );
   ref.onDispose(provider.dispose);
   return provider;

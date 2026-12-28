@@ -1,5 +1,12 @@
 # AI worklog
 
+## 2026-12-28 — TASK-054, ricerca indirizzi
+
+Corrette le richieste scadute e la ripresa dopo cambio di contesto.
+Sei prove su loopback e riesame tecnico superati. Rimangono da qualificare
+il servizio esterno e il primo acquisto su TEST condiviso.
+[Verifiche R26 e replica notifiche](TASKS/EVIDENCE/TASK-054/r26-2026-12-28.md).
+
 ## 2026-12-28 — TASK-054, pilota e riconciliazione
 
 Cache selettiva e ripresa delle revoche incerte. Dieci acquisti e quattro

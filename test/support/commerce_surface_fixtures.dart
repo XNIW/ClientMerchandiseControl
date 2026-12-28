@@ -555,15 +555,19 @@ final class Task054AddressPorts
   @override
   bool get configured => false;
   @override
-  Future<List<AddressSearchSuggestion>> search(String query) async => [];
+  Future<List<AddressSearchSuggestion>> search(
+    String query, {
+    bool Function()? stillCurrent,
+  }) async => [];
   @override
   Future<ReverseGeocodedAddress?> resolve(
     AddressSearchSuggestion suggestion,
   ) async => null;
   @override
   Future<ReverseGeocodedAddress?> reverse(
-    DeliveryCoordinate coordinate,
-  ) async => null;
+    DeliveryCoordinate coordinate, {
+    bool Function()? stillCurrent,
+  }) async => null;
   @override
   Future<DeliveryCoordinate?> readOnce() async => null;
   @override

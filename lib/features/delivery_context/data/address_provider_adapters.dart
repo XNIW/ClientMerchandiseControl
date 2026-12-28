@@ -128,8 +128,10 @@ final class NotConfiguredAddressSearchPort implements AddressSearchPort {
   bool get configured => false;
 
   @override
-  Future<List<AddressSearchSuggestion>> search(String query) =>
-      throw const AddressProviderNotConfiguredException();
+  Future<List<AddressSearchSuggestion>> search(
+    String query, {
+    bool Function()? stillCurrent,
+  }) => throw const AddressProviderNotConfiguredException();
 
   @override
   Future<ReverseGeocodedAddress?> resolve(AddressSearchSuggestion suggestion) =>
@@ -143,8 +145,10 @@ final class NotConfiguredReverseGeocodingPort implements ReverseGeocodingPort {
   bool get configured => false;
 
   @override
-  Future<ReverseGeocodedAddress?> reverse(DeliveryCoordinate coordinate) =>
-      throw const AddressProviderNotConfiguredException();
+  Future<ReverseGeocodedAddress?> reverse(
+    DeliveryCoordinate coordinate, {
+    bool Function()? stillCurrent,
+  }) => throw const AddressProviderNotConfiguredException();
 }
 
 final class NotConfiguredCurrentLocationPort implements CurrentLocationPort {
@@ -182,8 +186,10 @@ final class FakeAddressSearchPort implements AddressSearchPort {
   bool get configured => true;
 
   @override
-  Future<List<AddressSearchSuggestion>> search(String query) async =>
-      query.trim().isEmpty ? const [] : List.unmodifiable(results);
+  Future<List<AddressSearchSuggestion>> search(
+    String query, {
+    bool Function()? stillCurrent,
+  }) async => query.trim().isEmpty ? const [] : List.unmodifiable(results);
 
   @override
   Future<ReverseGeocodedAddress?> resolve(
@@ -201,8 +207,9 @@ final class FakeReverseGeocodingPort implements ReverseGeocodingPort {
 
   @override
   Future<ReverseGeocodedAddress?> reverse(
-    DeliveryCoordinate coordinate,
-  ) async => result;
+    DeliveryCoordinate coordinate, {
+    bool Function()? stillCurrent,
+  }) async => result;
 }
 
 final class FakeCurrentLocationPort implements CurrentLocationPort {

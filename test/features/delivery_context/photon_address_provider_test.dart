@@ -184,6 +184,305 @@ void main() {
       provider.dispose();
     },
   );
+  testWidgets(
+    'timeout intestazioni annulla, non accumula e scarta la risposta tardiva',
+    (tester) async {
+      const limit = Duration(seconds: 1);
+      final headers = Completer<http.StreamedResponse>();
+      var aborted = false;
+      var cancelled = false;
+      var calls = 0;
+      final lateBody = StreamController<List<int>>(
+        onCancel: () {
+          cancelled = true;
+        },
+      );
+      final provider = PhotonAddressProvider(
+        configuration: config,
+        timeout: limit,
+        client: MockClient.streaming((request, _) async {
+          if (++calls == 1) {
+            if (request is http.AbortableRequest) {
+              unawaited(
+                request.abortTrigger?.then<void>((_) {
+                  aborted = true;
+                }),
+              );
+            }
+            return headers.future;
+          }
+          return http.StreamedResponse(Stream.value(utf8.encode(body())), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
+      final unavailable = throwsA(isA<AddressProviderUnavailableException>());
+      final first = expectLater(provider.search('via test'), unavailable);
+      await tester.pump();
+      await tester.pump(limit);
+      await first;
+      final wasAborted = aborted;
+      final blocked = provider
+          .reverse(const DeliveryCoordinate(latitude: -33, longitude: -70))
+          .then(
+            (_) => false,
+            onError: (Object error) =>
+                error is AddressProviderUnavailableException,
+          );
+      await tester.pump();
+      expect(calls, 1);
+      // Un trasporto che ignora l'annullamento non libera il primo invio.
+      await tester.pump(limit);
+      expect(await blocked, isTrue);
+      expect(calls, 1);
+      headers.complete(http.StreamedResponse(lateBody.stream, 200));
+      await tester.pump();
+      final lateCancelled = cancelled;
+      lateBody.close().ignore();
+      expect(wasAborted, isTrue);
+      expect(lateCancelled, isTrue);
+      expect(calls, 1);
+      expect(await provider.search('nuova via'), hasLength(1));
+      expect(calls, 2);
+    },
+  );
+  testWidgets(
+    'il nuovo invio attende il rilascio del primo senza perdere la ricerca',
+    (tester) async {
+      const limit = Duration(seconds: 1);
+      final headers = Completer<http.StreamedResponse>();
+      var calls = 0;
+      final provider = PhotonAddressProvider(
+        configuration: config,
+        timeout: limit,
+        client: MockClient.streaming((request, _) async {
+          if (++calls == 1) return headers.future;
+          return http.StreamedResponse(Stream.value(utf8.encode(body())), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
+      final unavailable = throwsA(isA<AddressProviderUnavailableException>());
+      final first = expectLater(provider.search('via vecchia'), unavailable);
+      await tester.pump();
+      await tester.pump(limit);
+      await first;
+      final stale = expectLater(provider.search('via intermedia'), unavailable);
+      final current = expectLater(
+        provider.search('via nuova'),
+        completion(hasLength(1)),
+      );
+      await tester.pump();
+      expect(calls, 1);
+      headers.complete(http.StreamedResponse(const Stream.empty(), 200));
+      await tester.pump();
+      await stale;
+      await current;
+      expect(calls, 2);
+    },
+  );
+
+  testWidgets('dopo la cancellazione si può riprovare', (tester) async {
+    const limit = Duration(seconds: 1);
+    var calls = 0;
+    final provider = PhotonAddressProvider(
+      configuration: config,
+      timeout: limit,
+      client: MockClient.streaming((request, _) async {
+        if (++calls == 1) {
+          if (request is http.AbortableRequest) {
+            await request.abortTrigger;
+          }
+          throw const AddressProviderUnavailableException();
+        }
+        return http.StreamedResponse(Stream.value(utf8.encode(body())), 200);
+      }),
+    );
+    addTearDown(provider.dispose);
+    final first = expectLater(
+      provider.search('via test'),
+      throwsA(isA<AddressProviderUnavailableException>()),
+    );
+    await tester.pump();
+    await tester.pump(limit);
+    await first;
+    expect(await provider.search('nuova via'), hasLength(1));
+    expect(calls, 2);
+  });
+  for (final status in [200, 302, 429, 503]) {
+    testWidgets('rilascia il corpo aperto dopo HTTP $status', (tester) async {
+      var cancelled = false;
+      final chunks = StreamController<List<int>>(
+        onCancel: () {
+          cancelled = true;
+        },
+      );
+      const limit = Duration(seconds: 1);
+      final provider = PhotonAddressProvider(
+        configuration: config,
+        timeout: limit,
+        client: MockClient.streaming(
+          (_, _) async => http.StreamedResponse(chunks.stream, status),
+        ),
+      );
+      addTearDown(provider.dispose);
+      final result = expectLater(
+        provider.search('via test'),
+        throwsA(isA<AddressProviderUnavailableException>()),
+      );
+      await tester.pump();
+      if (status == 200) {
+        expect(chunks.hasListener, isTrue);
+        await tester.pump(const Duration(milliseconds: 900));
+        chunks.add([123]);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await result;
+      final wasCancelled = cancelled;
+      final stillListening = chunks.hasListener;
+      chunks.close().ignore();
+      expect(wasCancelled, isTrue);
+      expect(stillListening, isFalse);
+    });
+  }
+  testWidgets('intestazioni e risposta consumano un unico budget', (
+    tester,
+  ) async {
+    const limit = Duration(seconds: 1);
+    final headers = Completer<http.StreamedResponse>();
+    final chunks = StreamController<List<int>>();
+    final provider = PhotonAddressProvider(
+      configuration: config,
+      timeout: limit,
+      client: MockClient.streaming((_, _) => headers.future),
+    );
+    addTearDown(provider.dispose);
+    final outcome = expectLater(
+      provider.search('via test'),
+      throwsA(isA<AddressProviderUnavailableException>()),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 900));
+    headers.complete(http.StreamedResponse(chunks.stream, 200));
+    await tester.pump();
+    expect(chunks.hasListener, isTrue);
+    await tester.pump(const Duration(milliseconds: 100));
+    final stillReading = chunks.hasListener;
+    chunks.close().ignore();
+    await tester.pump();
+    await outcome;
+    expect(stillReading, isFalse);
+  });
+
+  testWidgets(
+    'una 429 tardiva blocca il nuovo invio prima di liberare la richiesta',
+    (tester) async {
+      const limit = Duration(seconds: 1);
+      var now = DateTime.utc(2026, 1, 1);
+      final headers = Completer<http.StreamedResponse>();
+      var calls = 0;
+      final provider = PhotonAddressProvider(
+        configuration: config,
+        timeout: limit,
+        clock: () => now,
+        client: MockClient.streaming((_, _) async {
+          if (++calls == 1) return headers.future;
+          return http.StreamedResponse(Stream.value(utf8.encode(body())), 200);
+        }),
+      );
+      addTearDown(provider.dispose);
+      final unavailable = throwsA(isA<AddressProviderUnavailableException>());
+      final first = expectLater(provider.search('via test'), unavailable);
+      await tester.pump();
+      await tester.pump(limit);
+      await first;
+      final next = provider
+          .search('via nuova')
+          .then(
+            (_) => false,
+            onError: (Object error) =>
+                error is AddressProviderUnavailableException,
+          );
+      await tester.pump();
+      headers.complete(
+        http.StreamedResponse(
+          const Stream.empty(),
+          429,
+          headers: {'retry-after': '90'},
+        ),
+      );
+      await tester.pump();
+      expect(await next, isTrue);
+      now = now.add(const Duration(seconds: 89));
+      await expectLater(provider.search('via test'), unavailable);
+      expect(calls, 1);
+      now = now.add(const Duration(seconds: 1));
+      expect(await provider.search('via test'), hasLength(1));
+      expect(calls, 2);
+    },
+  );
+
+  testWidgets('un limite breve non accorcia un blocco già attivo', (
+    tester,
+  ) async {
+    var now = DateTime.utc(2026, 1, 1);
+    final first = Completer<http.StreamedResponse>();
+    var calls = 0;
+    final provider = PhotonAddressProvider(
+      configuration: config,
+      clock: () => now,
+      client: MockClient.streaming((_, _) async {
+        if (++calls == 1) return first.future;
+        return http.StreamedResponse(
+          const Stream.empty(),
+          429,
+          headers: {'retry-after': '240'},
+        );
+      }),
+    );
+    addTearDown(provider.dispose);
+    final unavailable = throwsA(isA<AddressProviderUnavailableException>());
+    final delayed = expectLater(provider.search('via vecchia'), unavailable);
+    await tester.pump();
+    await expectLater(provider.search('via nuova'), unavailable);
+    first.complete(
+      http.StreamedResponse(
+        const Stream.empty(),
+        429,
+        headers: {'retry-after': '5'},
+      ),
+    );
+    await tester.pump();
+    await delayed;
+    now = now.add(const Duration(seconds: 6));
+    await expectLater(provider.search('via test'), unavailable);
+    expect(calls, 2);
+  });
+
+  testWidgets('dispose annulla la lettura aperta senza aspettare la scadenza', (
+    tester,
+  ) async {
+    final chunks = StreamController<List<int>>();
+    final provider = PhotonAddressProvider(
+      configuration: config,
+      client: MockClient.streaming(
+        (_, _) async => http.StreamedResponse(chunks.stream, 200),
+      ),
+    );
+    final result = expectLater(
+      provider.search('via test'),
+      throwsA(isA<AddressProviderUnavailableException>()),
+    );
+    await tester.pump();
+    expect(chunks.hasListener, isTrue);
+    provider.dispose();
+    await tester.pump();
+    final stillReading = chunks.hasListener;
+    chunks.close().ignore();
+    await tester.pump();
+    await result;
+    expect(stillReading, isFalse);
+  });
+
   test('coordinate e record non validi non diventano indirizzi', () async {
     final provider = PhotonAddressProvider(
       configuration: config,

@@ -2662,3 +2662,16 @@ Review tecniche indipendenti APPROVED dopo le correzioni dei rilievi sul
 runner, incluse lettura ADB e revoca con esito incerto. Nessun P0/P1/P2
 aperto nel diff Client revisionato. Il verdetto integrato resta BLOCKED
 per schema, prove autenticate, provider, hardware e distribuzione.
+
+## FIX R26 — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Corretto il rilascio del trasporto, il limite HTTP 429 tardivo e la ripresa
+di ricerche obsolete. [Casi e qualificazione](EVIDENCE/TASK-054/r26-2026-12-28.md).
+Il servizio live e il GPS su hardware restano bloccati.
+
+## Re-review R26 — CODEX_REVIEW_BLOCKED
+
+APPROVED tecnico sul delta Client di otto file, con i tre rilievi P2
+risolti. La replica sulle notifiche è stata approvata separatamente
+per il solo laboratorio. Il pilota autenticato sul TEST condiviso resta
+bloccato. Stato del task e review integrata invariati.

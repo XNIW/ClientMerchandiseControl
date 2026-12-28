@@ -60,6 +60,9 @@ final class PhotonAddressProvider
   final Duration timeout;
   final DateTime Function() clock;
   final Map<String, ReverseGeocodedAddress> _results = {};
+  final _active = <Completer<void>>{};
+  final _pendingHeaders = <Completer<void>>{};
+  final _waitingForRelease = <Completer<void>>{};
   int _generation = 0;
   bool _disposed = false;
   DateTime? _retryAfter;
@@ -71,18 +74,28 @@ final class PhotonAddressProvider
     _disposed = true;
     _generation++;
     _results.clear();
+    for (final abort in _active) {
+      if (!abort.isCompleted) abort.complete();
+    }
+    _wakeWaiters();
     client.close();
   }
 
   @override
-  Future<List<AddressSearchSuggestion>> search(String query) async {
+  Future<List<AddressSearchSuggestion>> search(
+    String query, {
+    bool Function()? stillCurrent,
+  }) async {
     final generation = ++_generation;
     _results.clear();
     final normalized = query.trim().replaceAll(RegExp(r'\s+'), ' ');
     if (normalized.runes.length < 3 || normalized.runes.length > 160) {
       return const [];
     }
-    final features = await _request('/api', {'q': normalized, 'limit': '8'});
+    final features = await _request('/api', {
+      'q': normalized,
+      'limit': '8',
+    }, () => generation == _generation && (stillCurrent?.call() ?? true));
     if (!configured || generation != _generation) return const [];
     final suggestions = <AddressSearchSuggestion>[];
     for (final feature in features.take(8)) {
@@ -113,7 +126,10 @@ final class PhotonAddressProvider
   }
 
   @override
-  Future<ReverseGeocodedAddress?> reverse(DeliveryCoordinate coordinate) async {
+  Future<ReverseGeocodedAddress?> reverse(
+    DeliveryCoordinate coordinate, {
+    bool Function()? stillCurrent,
+  }) async {
     if (!_validCoordinate(coordinate.longitude, coordinate.latitude)) {
       return null;
     }
@@ -121,7 +137,7 @@ final class PhotonAddressProvider
       'lat': coordinate.latitude.toStringAsFixed(5),
       'lon': coordinate.longitude.toStringAsFixed(5),
       'limit': '1',
-    });
+    }, stillCurrent);
     if (!configured || features.isEmpty) return null;
     final address = _address(features.first);
     if (address == null) return null;
@@ -135,49 +151,127 @@ final class PhotonAddressProvider
     );
   }
 
-  Future<List<Object?>> _request(String path, Map<String, String> query) async {
+  Future<List<Object?>> _request(
+    String path,
+    Map<String, String> query,
+    bool Function()? stillCurrent,
+  ) async {
     if (!configured) throw const AddressProviderNotConfiguredException();
     if (_retryAfter case final retry? when clock().isBefore(retry)) {
       throw const AddressProviderUnavailableException();
     }
-    try {
+    final abort = Completer<void>();
+    _active.add(abort);
+    StreamIterator<List<int>>? reader;
+    Future<List<Object?>> readResponse() async {
       final request =
-          http.Request(
+          http.AbortableRequest(
               'GET',
               configuration.endpoint!.replace(
                 path: path,
                 queryParameters: query,
               ),
+              abortTrigger: abort.future,
             )
             ..followRedirects = false
             ..headers['Accept'] = 'application/json';
-      final response = await client.send(request).timeout(timeout);
-      if (response.statusCode == 429) {
-        final seconds =
-            int.tryParse(response.headers['retry-after'] ?? '') ?? 60;
-        _retryAfter = clock().add(Duration(seconds: seconds.clamp(1, 300)));
-      }
+      final response = await _send(request, abort, stillCurrent);
       if (response.statusCode != 200) {
+        _discard(response);
         throw const AddressProviderUnavailableException();
       }
       final bytes = <int>[];
-      await response.stream
-          .forEach((chunk) {
-            if (bytes.length + chunk.length > 65536) {
-              throw const AddressProviderUnavailableException();
-            }
-            bytes.addAll(chunk);
-          })
-          .timeout(timeout);
+      final chunks = StreamIterator<List<int>>(response.stream);
+      reader = chunks;
+      unawaited(abort.future.then((_) => chunks.cancel().ignore()));
+      while (await chunks.moveNext()) {
+        final chunk = chunks.current;
+        if (bytes.length + chunk.length > 65536) {
+          throw const AddressProviderUnavailableException();
+        }
+        bytes.addAll(chunk);
+      }
+
+      if (abort.isCompleted) throw const AddressProviderUnavailableException();
       final body = jsonDecode(utf8.decode(bytes));
       if (body is! Map<String, dynamic> || body['features'] is! List) {
         throw const AddressProviderUnavailableException();
       }
       return body['features'] as List<Object?>;
-    } on Object {
-      // Non propagare URL, query, coordinate, body o errori del transport.
-      throw const AddressProviderUnavailableException();
     }
+
+    try {
+      // Un solo budget copre il rilascio, le intestazioni e tutto il corpo.
+      return await readResponse().timeout(timeout);
+    } on Object {
+      if (!abort.isCompleted) abort.complete();
+      // Non propagare URL, query, coordinate, body o errori del trasporto.
+      throw const AddressProviderUnavailableException();
+    } finally {
+      _active.remove(abort);
+      reader?.cancel().ignore();
+    }
+  }
+
+  void _wakeWaiters() {
+    for (final waiter in _waitingForRelease) {
+      if (!waiter.isCompleted) waiter.complete();
+    }
+  }
+
+  Future<http.StreamedResponse> _send(
+    http.AbortableRequest request,
+    Completer<void> abort,
+    bool Function()? stillCurrent,
+  ) async {
+    // Il trasporto può terminare dopo il segnale di annullamento. L'attesa
+    // condivide la scadenza delle intestazioni e non trattiene chi è scaduto.
+    while (_pendingHeaders.any((signal) => signal.isCompleted)) {
+      final waiter = Completer<void>();
+      _waitingForRelease.add(waiter);
+      unawaited(
+        abort.future.then((_) {
+          if (!waiter.isCompleted) waiter.complete();
+        }),
+      );
+      try {
+        await waiter.future;
+      } finally {
+        _waitingForRelease.remove(waiter);
+      }
+      if (!configured ||
+          abort.isCompleted ||
+          !(stillCurrent?.call() ?? true) ||
+          (_retryAfter?.isAfter(clock()) ?? false)) {
+        throw const AddressProviderUnavailableException();
+      }
+    }
+    _pendingHeaders.add(abort);
+    try {
+      final response = await client.send(request);
+      // Il limite del provider vale anche quando il trasporto consegna
+      // le intestazioni dopo la scadenza del chiamante.
+      if (!_disposed && response.statusCode == 429) {
+        final seconds =
+            int.tryParse(response.headers['retry-after'] ?? '') ?? 60;
+        final until = clock().add(Duration(seconds: seconds.clamp(1, 300)));
+        if (_retryAfter == null || _retryAfter!.isBefore(until)) {
+          _retryAfter = until;
+        }
+      }
+      if (abort.isCompleted) {
+        _discard(response);
+        throw const AddressProviderUnavailableException();
+      }
+      return response;
+    } finally {
+      _pendingHeaders.remove(abort);
+      if (abort.isCompleted) _wakeWaiters();
+    }
+  }
+
+  static void _discard(http.StreamedResponse response) {
+    response.stream.listen(null, onError: (Object _) {}).cancel().ignore();
   }
 
   static ReverseGeocodedAddress? _address(Object? feature) {

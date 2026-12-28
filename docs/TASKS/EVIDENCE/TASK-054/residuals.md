@@ -1,5 +1,13 @@
 # TASK-054 — Registro unico dei residui operativi
 
+## Pilota del 28 dicembre
+
+[Matrice corrente, conteggi e ripresa](pilota-2026-12-28.md).
+Prima della riconciliazione confermare in sessione indipendente i riferimenti
+dei due eventi di notifica. Il vecchio delta per zero eventi è inapplicabile.
+Il ripristino dimostrato è locale. Restano da approvare la provenienza,
+il delta condiviso e la finestra. R07 e R20 richiedono decisioni separate.
+
 ## Riconciliazione del 27 dicembre dopo 140F
 
 [Matrice corrente e azioni residue](riconciliazione-test-2026-12-27.md).

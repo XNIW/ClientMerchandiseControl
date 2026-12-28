@@ -2642,3 +2642,23 @@ prima dell'installazione. [Evidenze](EVIDENCE/TASK-054/riconciliazione-test-2026
 Due review tecniche APPROVED sul delta, nessun P0/P1/P2 aperto.
 La sola prova guest non attesta il merge in TEST autenticato.
 Review integrata BLOCKED. La ricevuta remota resta legata allo SHA del push.
+
+## Decisione del 28 dicembre 2026
+
+Confermato il mandato del 27 per le quattro revisioni e le sole dipendenze
+necessarie su TEST, con verifica operativa, ripristino e finestra concordata.
+Autorizzati cicli FIX e review, integrazione Client ordinaria su main e CI.
+La decisione sulla provenienza alternativa resta al proprietario.
+
+## FIX pilota e cache — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Commit 29797ed e 0287729. [Matrice, casi riprodotti e verifiche](EVIDENCE/TASK-054/pilota-2026-12-28.md).
+Dieci ordini in laboratorio e nessuna scrittura sul TEST condiviso.
+Accesso readonly, due eventi, negozio e identità impediscono il pilota.
+
+## Re-review del pilota — CODEX_REVIEW_BLOCKED
+
+Review tecniche indipendenti APPROVED dopo le correzioni dei rilievi sul
+runner, incluse lettura ADB e revoca con esito incerto. Nessun P0/P1/P2
+aperto nel diff Client revisionato. Il verdetto integrato resta BLOCKED
+per schema, prove autenticate, provider, hardware e distribuzione.

@@ -14,10 +14,10 @@
 - **Release train**: CLIENT_COMMERCE_JOURNEY_COMPLETION
 - **Stato release train**: OPERATIONAL_COMPLETION
 - **Review integrata**: BLOCKED — gate nativi/live distinti; QUALITY-RR-01 chiuso
-- **Prossima azione autorizzata**: coordinare con DBA, Admin e TASK-146
-  la riconciliazione TEST compatibile con 140F, con ripristino dimostrato e
-  decisione sul registro, poi eseguire il pilota OAuth R13–14.
-  [Prova isolata e blocchi del 27 dicembre](TASKS/EVIDENCE/TASK-054/riconciliazione-test-2026-12-27.md)
+- **Prossima azione autorizzata**: completare l'accesso readonly, verificare
+  i due eventi TEST, decidere la provenienza e coordinare la riconciliazione
+  con Admin e TASK-146 prima del pilota OAuth R13–14.
+  [Prove del 28 dicembre e matrice](TASKS/EVIDENCE/TASK-054/pilota-2026-12-28.md)
   e [registro residui](TASKS/EVIDENCE/TASK-054/residuals.md).
   Acquisto con server effimero e regressione R07 su Android e iOS superati.
   L'ambiente condiviso resta da qualificare. Nessun deploy o cambio produzione.

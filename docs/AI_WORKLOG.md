@@ -1,5 +1,13 @@
 # AI worklog
 
+## 2026-12-28 — TASK-054, pilota e riconciliazione
+
+Cache selettiva e ripresa delle revoche incerte. Dieci acquisti e quattro
+arresti A/I in locale. Contratti R07 e R20 provati in isolamento. Tre
+smoke guest TEST falliti su entrambi i sistemi. Restano da verificare
+l'accesso readonly, due notifiche e il registro prima del pilota OAuth.
+[Prove, review e comandi](TASKS/EVIDENCE/TASK-054/pilota-2026-12-28.md).
+
 ## 2026-12-27 — TASK-054, riavvio del carrello ospite su iOS
 
 Quattro timeout hosted di preparazione sulla revisione 6ab7bc0e.

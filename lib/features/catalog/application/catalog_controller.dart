@@ -1031,6 +1031,9 @@ class CatalogController extends Notifier<CatalogState> {
         StorefrontFailureKind.cancelled => state.status,
         StorefrontFailureKind.offline ||
         StorefrontFailureKind.timeout => CatalogLoadStatus.offline,
+        StorefrontFailureKind.unauthorized || StorefrontFailureKind.unavailable
+            when failure.isPublicContractError =>
+          CatalogLoadStatus.failure,
         StorefrontFailureKind.invalidConfiguration ||
         StorefrontFailureKind.unauthorized ||
         StorefrontFailureKind.unavailable => CatalogLoadStatus.unavailable,

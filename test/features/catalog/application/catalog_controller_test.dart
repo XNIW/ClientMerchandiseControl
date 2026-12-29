@@ -23,6 +23,34 @@ import '../../../support/manual_app_scheduler.dart';
 import '../../../support/collecting_observability.dart';
 
 void main() {
+  for (final failure in const [
+    StorefrontFailure(
+      StorefrontFailureKind.unauthorized,
+      code: 'public_contract_unauthorized',
+    ),
+    StorefrontFailure(
+      StorefrontFailureKind.unavailable,
+      code: 'public_contract_unavailable',
+    ),
+  ]) {
+    test('errore RPC ${failure.kind.name} consente di riprovare', () async {
+      final repository = _CatalogRepository(
+        categoryResponses: [() async => _categoriesPage()],
+        catalogResponses: [() async => throw failure],
+      );
+
+      final container = _container(repository);
+      addTearDown(container.dispose);
+      container.read(catalogControllerProvider);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        container.read(catalogControllerProvider).status,
+        CatalogLoadStatus.failure,
+      );
+    });
+  }
+
   test(
     'storefront_search_v1 restituisce la query senza accenti e in minuscolo',
     () async {

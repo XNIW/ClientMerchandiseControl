@@ -219,6 +219,9 @@ class ProductDetailController
         StorefrontFailureKind.cancelled => state,
         StorefrontFailureKind.offline ||
         StorefrontFailureKind.timeout => const ProductDetailState.offline(),
+        StorefrontFailureKind.unauthorized || StorefrontFailureKind.unavailable
+            when failure.isPublicContractError =>
+          ProductDetailState.failure(failure),
         StorefrontFailureKind.invalidConfiguration ||
         StorefrontFailureKind.unauthorized ||
         StorefrontFailureKind.unavailable =>

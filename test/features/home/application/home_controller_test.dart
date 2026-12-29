@@ -18,6 +18,32 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../storefront/storefront_test_fixture.dart';
 
 void main() {
+  for (final failure in const [
+    StorefrontFailure(
+      StorefrontFailureKind.unauthorized,
+      code: 'public_contract_unauthorized',
+    ),
+    StorefrontFailure(
+      StorefrontFailureKind.unavailable,
+      code: 'public_contract_unavailable',
+    ),
+  ]) {
+    test('errore RPC ${failure.kind.name} consente di riprovare', () async {
+      final repository = _QueuedRepository()
+        ..responses.add(() async => throw failure);
+
+      final container = _container(repository);
+      addTearDown(container.dispose);
+      container.read(homeControllerProvider);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        container.read(homeControllerProvider).status,
+        HomeLoadStatus.failure,
+      );
+    });
+  }
+
   test('il cambio negozio scarta anche una Home ancora in volo', () async {
     final old = Completer<StorefrontHomeData>();
     final repository = _QueuedRepository()

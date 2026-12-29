@@ -288,6 +288,9 @@ class HomeController extends Notifier<HomeState> {
       StorefrontFailureKind.cancelled => state,
       StorefrontFailureKind.offline ||
       StorefrontFailureKind.timeout => const HomeState.offline(),
+      StorefrontFailureKind.unauthorized || StorefrontFailureKind.unavailable
+          when failure.isPublicContractError =>
+        HomeState.failure(failure),
       StorefrontFailureKind.invalidConfiguration ||
       StorefrontFailureKind.unauthorized ||
       StorefrontFailureKind.unavailable => const HomeState.unavailable(),

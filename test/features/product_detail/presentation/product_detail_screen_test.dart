@@ -16,6 +16,8 @@ import 'package:client_merchandise_control/features/home/presentation/storefront
 import 'package:client_merchandise_control/features/product_detail/presentation/product_detail_screen.dart';
 import 'package:client_merchandise_control/features/storefront/application/storefront_providers.dart';
 import 'package:client_merchandise_control/features/storefront/cache/storefront_cache_repository.dart';
+import 'package:client_merchandise_control/features/storefront/data/http_storefront_rpc_invoker.dart';
+import 'package:client_merchandise_control/features/storefront/data/supabase_storefront_repository.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_failure.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_models.dart';
 import 'package:client_merchandise_control/features/storefront/domain/storefront_repository.dart';
@@ -286,6 +288,68 @@ void main() {
     );
     expect(repository.calls, isEmpty);
   });
+
+  for (final status in [403, 404, 429, 503]) {
+    testWidgets(
+      'RPC $status offre riprova senza dichiarare il prodotto ritirato',
+      (tester) async {
+        var calls = 0;
+        final repository = SupabaseStorefrontRepository(
+          invoke: (function, parameters) async {
+            expect(function, 'storefront_product_detail_v1');
+            expect(parameters['p_publication_id'], _publicationId);
+            if (++calls == 1) {
+              throw StorefrontRpcResponseException(
+                statusCode: status,
+                code: status == 404 ? 'PGRST202' : 'error',
+              );
+            }
+            return validStorefrontProductDetailPayload();
+          },
+        );
+        await tester.pumpWidget(_detailApp(repository: repository));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('product-detail-failure')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('product-detail-unavailable')),
+          findsNothing,
+        );
+        expect(
+          find.byKey(ValueKey('add-to-cart-$_publicationId')),
+          findsNothing,
+        );
+        expect(find.textContaining(_publicationId), findsNothing);
+        expect(calls, 1);
+        await tester.tap(find.byKey(const ValueKey('product-detail-retry')));
+        await tester.pumpAndSettle();
+        expect(find.text('Café destacado'), findsOneWidget);
+        expect(calls, 2);
+      },
+    );
+  }
+
+  testWidgets(
+    'unavailable esplicito non rivela il prodotto né offre un retry tecnico',
+    (tester) async {
+      final repository = SupabaseStorefrontRepository(
+        invoke: (_, _) async => {
+          'status': 'unavailable',
+          'apiVersion': 'storefront.v1',
+        },
+      );
+      await tester.pumpWidget(_detailApp(repository: repository));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('product-detail-unavailable')),
+        findsOneWidget,
+      );
+      expect(find.byKey(const ValueKey('product-detail-retry')), findsNothing);
+      expect(find.textContaining(_publicationId), findsNothing);
+    },
+  );
 
   testWidgets('timeout mostra retry e recupera senza dati parziali', (
     tester,

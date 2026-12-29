@@ -1,6 +1,4 @@
 import 'package:client_merchandise_control/bootstrap.dart';
-import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
-import 'package:client_merchandise_control/core/backend/backend_readiness_state.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/core/config/app_environment.dart';
 import 'package:client_merchandise_control/features/catalog/application/catalog_controller.dart';
@@ -11,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
+import 'support/live_storefront.dart';
 import 'support/product_image_assertions.dart';
 
 void main() {
@@ -31,7 +30,7 @@ void main() {
       expect(find.byType(CatalogScreen), findsOneWidget);
       final context = tester.element(find.byType(CatalogScreen));
       final container = ProviderScope.containerOf(context);
-      await _waitForCatalogData(tester, container);
+      await waitForLiveCatalog(tester, container);
 
       var state = container.read(catalogControllerProvider);
       expect(state.status, CatalogLoadStatus.data);
@@ -93,7 +92,12 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(category);
       await tester.pump();
-      await _waitForSelectedCategory(tester, container, selectedSlug);
+      await waitForLiveCatalog(
+        tester,
+        container,
+        criteria: (state) => state.selectedCategorySlug == selectedSlug,
+        attempts: 80,
+      );
 
       state = container.read(catalogControllerProvider);
       expect(state.items, isNotEmpty);
@@ -123,59 +127,4 @@ void main() {
       };
     },
   );
-}
-
-Future<void> _waitForCatalogData(
-  WidgetTester tester,
-  ProviderContainer container,
-) async {
-  for (var attempt = 0; attempt < 160; attempt += 1) {
-    final readiness = container.read(backendReadinessControllerProvider);
-    final catalog = container.read(catalogControllerProvider);
-    if (readiness == BackendReadinessState.ready &&
-        catalog.status == CatalogLoadStatus.data) {
-      await tester.pumpAndSettle(const Duration(milliseconds: 50));
-      return;
-    }
-    if (readiness != BackendReadinessState.initializing &&
-        readiness != BackendReadinessState.ready) {
-      fail('Readiness staging terminata in ${readiness.name}.');
-    }
-    if (catalog.status != CatalogLoadStatus.loading &&
-        catalog.status != CatalogLoadStatus.data) {
-      fail(
-        'Catalogo staging terminato in ${catalog.status.name}; '
-        'failure=${catalog.failure?.kind.name}/${catalog.failure?.code}.',
-      );
-    }
-    final exception = tester.takeException();
-    if (exception != null) fail('Eccezione catalogo staging: $exception');
-    await tester.pump(const Duration(milliseconds: 250));
-  }
-  fail('Catalogo staging senza dati o immagini verificate entro 40 secondi.');
-}
-
-Future<void> _waitForSelectedCategory(
-  WidgetTester tester,
-  ProviderContainer container,
-  String slug,
-) async {
-  for (var attempt = 0; attempt < 80; attempt += 1) {
-    final catalog = container.read(catalogControllerProvider);
-    if (catalog.status == CatalogLoadStatus.data &&
-        catalog.selectedCategorySlug == slug) {
-      await tester.pumpAndSettle(const Duration(milliseconds: 50));
-      return;
-    }
-    if (catalog.status != CatalogLoadStatus.loading) {
-      fail(
-        'Filtro categoria staging terminato in ${catalog.status.name}; '
-        'selected=${catalog.selectedCategorySlug}.',
-      );
-    }
-    final exception = tester.takeException();
-    if (exception != null) fail('Eccezione filtro catalogo: $exception');
-    await tester.pump(const Duration(milliseconds: 250));
-  }
-  fail('Categoria $slug non selezionata entro 20 secondi.');
 }

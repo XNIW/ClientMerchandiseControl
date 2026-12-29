@@ -5,7 +5,6 @@ import 'package:client_merchandise_control/core/backend/backend_readiness_state.
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/core/config/app_environment.dart';
 import 'package:client_merchandise_control/features/catalog/presentation/catalog_screen.dart';
-import 'package:client_merchandise_control/features/catalog/application/catalog_controller.dart';
 import 'package:client_merchandise_control/features/home/presentation/home_screen.dart';
 import 'package:client_merchandise_control/features/shell/presentation/app_shell_screen.dart';
 import 'package:client_merchandise_control/l10n/generated/app_localizations.dart';
@@ -13,6 +12,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+
+import 'support/live_storefront.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -55,7 +56,7 @@ void main() {
     await tester.pump();
 
     expect(find.byType(CatalogScreen), findsOneWidget);
-    await _waitForCatalog(tester, container);
+    await waitForLiveCatalog(tester, container, attempts: 120);
     final catalogTitle = tester.widget<Text>(
       find.byKey(const ValueKey('shell-title-1')),
     );
@@ -81,21 +82,6 @@ void main() {
       'processAlive': 'PASS',
     };
   });
-}
-
-Future<void> _waitForCatalog(
-  WidgetTester tester,
-  ProviderContainer container,
-) async {
-  for (var attempt = 0; attempt < 120; attempt += 1) {
-    final state = container.read(catalogControllerProvider);
-    if (state.status == CatalogLoadStatus.data) return;
-    if (state.status != CatalogLoadStatus.loading) {
-      fail('Catalogo staging terminato in ${state.status.name}.');
-    }
-    await tester.pump(const Duration(milliseconds: 250));
-  }
-  fail('Catalogo staging non ha raggiunto data entro 30 secondi.');
 }
 
 Future<void> _waitForReady(

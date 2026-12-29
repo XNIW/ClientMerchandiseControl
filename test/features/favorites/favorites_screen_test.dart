@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:client_merchandise_control/app/theme/app_theme.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/features/account/application/customer_account_providers.dart';
@@ -16,9 +18,61 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../integration_test/support/favorite_fixture.dart';
+
 const _publicationId = '50000000-0000-4000-8000-000000000001';
 
 void main() {
+  testWidgets('lo smoke attende una scrittura senza animazioni', (
+    tester,
+  ) async {
+    var committed = false;
+    Timer(const Duration(milliseconds: 350), () => committed = true);
+    await waitForSavedFavorite(tester, () => committed);
+    expect(committed, isTrue);
+  });
+
+  test(
+    'lo smoke riapre il file privato e preserva i preferiti anche su errore',
+    () async {
+      final existing = await _favoriteFixture();
+      addTearDown(existing.database.close);
+      const shop = 'storefront-test';
+      final before = (await existing.cache.readFavorites(
+        shopSlug: shop,
+      )).single;
+      final failure = StateError('riavvio interrotto');
+      await expectLater(
+        withFavoriteDatabase(
+          (database) async {
+            final cache = DriftStorefrontCacheRepository(database);
+            expect(await cache.readFavorites(shopSlug: shop), isEmpty);
+            await cache.writeProductDetail(shopSlug: shop, product: _product());
+            expect(
+              await cache.toggleFavorite(
+                shopSlug: shop,
+                publicationId: _publicationId,
+              ),
+              isTrue,
+            );
+          },
+          (database) async {
+            final cache = DriftStorefrontCacheRepository(database);
+            expect(
+              (await cache.readFavorites(shopSlug: shop)).single.publicationId,
+              _publicationId,
+            );
+            throw failure;
+          },
+        ),
+        throwsA(same(failure)),
+      );
+      final after = (await existing.cache.readFavorites(shopSlug: shop)).single;
+      expect(after.publicationId, before.publicationId);
+      expect(after.updatedAt, before.updatedAt);
+    },
+  );
+
   testWidgets('lista favorite mostra dati pubblici e rimozione accessibile', (
     tester,
   ) async {

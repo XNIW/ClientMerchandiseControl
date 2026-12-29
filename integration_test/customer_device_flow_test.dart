@@ -15,7 +15,7 @@ import '../test/features/customer_devices/customer_device_test_support.dart';
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('device consent, rotation e revoke restano idempotenti', (
+  testWidgets('consenso, rotazione e revoca del dispositivo simulato', (
     tester,
   ) async {
     final repository = FakeCustomerDeviceRepository();
@@ -50,7 +50,15 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(repository.registerCalls, 0);
+    expect(provider.requestCalls, 0);
     await _tap(tester, const ValueKey('customer-notifications-enable'));
+    expect(provider.requestCalls, 1);
+    expect(
+      repository.registrations.single.permissionStatus,
+      CustomerDevicePermissionStatus.authorized,
+    );
+    expect(repository.registrations.single.installationId, testInstallationId);
     expect(repository.registerCalls, 1);
     expect(repository.registrations.single.pushToken, testPushToken);
     expect(store.record.pendingOperation, isNull);
@@ -70,13 +78,17 @@ void main() {
     expect(tester.takeException(), isNull);
 
     binding.reportData = <String, Object?>{
-      'randomInstallationId': 'PASS',
+      'scope': 'fixture',
+      'realProvider': 'NOT_RUN',
+      'realTransport': 'NOT_RUN',
+      'randomInstallationId': 'NOT_RUN',
       'explicitConsent': 'PASS',
-      'permissionSeparate': 'PASS',
+      'permissionRequestedAndAuthorized': 'PASS',
       'tokenRegistration': 'PASS',
       'tokenRotation': 'PASS',
-      'idempotentRevoke': 'PASS',
-      'tokenNotPersisted': 'PASS',
+      'revoke': 'PASS',
+      'idempotentRevoke': 'NOT_RUN',
+      'tokenNotPersisted': 'NOT_RUN',
       'processAlive': 'PASS',
     };
   });

@@ -1,7 +1,5 @@
 import 'package:client_merchandise_control/app/router/app_router.dart';
 import 'package:client_merchandise_control/bootstrap.dart';
-import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
-import 'package:client_merchandise_control/core/backend/backend_readiness_state.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/core/config/app_environment.dart';
 import 'package:client_merchandise_control/features/home/application/home_controller.dart';
@@ -12,6 +10,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+
+import 'support/live_storefront.dart';
 
 const _unpublishedId = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
 
@@ -32,7 +32,7 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(HomeScreen)),
     );
-    await _waitForHome(tester, container);
+    await waitForLiveHome(tester, container);
 
     final home = container.read(homeControllerProvider).data!;
     final published = [...home.featured, ...home.offers].firstWhere(
@@ -43,7 +43,7 @@ void main() {
     final router = container.read(appRouterProvider);
     router.push(AppRoutes.productLocation(publishedId));
     await tester.pump();
-    await _waitForDetail(
+    await waitForLiveDetail(
       tester,
       container,
       publishedId,
@@ -68,7 +68,7 @@ void main() {
 
     router.push(AppRoutes.productLocation(_unpublishedId));
     await tester.pump();
-    await _waitForDetail(
+    await waitForLiveDetail(
       tester,
       container,
       _unpublishedId,
@@ -98,56 +98,4 @@ void main() {
       'result': 'PASS',
     };
   });
-}
-
-Future<void> _waitForHome(
-  WidgetTester tester,
-  ProviderContainer container,
-) async {
-  for (var attempt = 0; attempt < 160; attempt += 1) {
-    final readiness = container.read(backendReadinessControllerProvider);
-    final home = container.read(homeControllerProvider);
-    if (readiness == BackendReadinessState.ready &&
-        home.status == HomeLoadStatus.data) {
-      await tester.pumpAndSettle(const Duration(milliseconds: 50));
-      return;
-    }
-    if (readiness != BackendReadinessState.initializing &&
-        readiness != BackendReadinessState.ready) {
-      fail('Readiness staging terminata in ${readiness.name}.');
-    }
-    final exception = tester.takeException();
-    if (exception != null) fail('Eccezione Home staging: $exception');
-    await tester.pump(const Duration(milliseconds: 250));
-  }
-  fail('Home staging non ha raggiunto data entro 40 secondi.');
-}
-
-Future<void> _waitForDetail(
-  WidgetTester tester,
-  ProviderContainer container,
-  String publicationId,
-  ProductDetailLoadStatus expected,
-) async {
-  for (var attempt = 0; attempt < 160; attempt += 1) {
-    final state = container.read(
-      productDetailControllerProvider(publicationId),
-    );
-    if (state.status == expected) {
-      await tester.pumpAndSettle(const Duration(milliseconds: 50));
-      return;
-    }
-    if (state.status != ProductDetailLoadStatus.loading) {
-      fail(
-        'Detail $publicationId terminato in ${state.status.name}; '
-        'failure=${state.failure?.kind.name}/${state.failure?.code}.',
-      );
-    }
-    final exception = tester.takeException();
-    if (exception != null) fail('Eccezione detail staging: $exception');
-    await tester.pump(const Duration(milliseconds: 250));
-  }
-  fail(
-    'Detail $publicationId non ha raggiunto ${expected.name} entro 40 secondi.',
-  );
 }

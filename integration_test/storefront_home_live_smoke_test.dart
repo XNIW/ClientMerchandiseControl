@@ -1,8 +1,6 @@
 import 'package:client_merchandise_control/features/home/presentation/storefront_product_card.dart';
 import 'package:client_merchandise_control/app/design_system/widgets/storefront_status_banner.dart';
 import 'package:client_merchandise_control/bootstrap.dart';
-import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
-import 'package:client_merchandise_control/core/backend/backend_readiness_state.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/core/config/app_environment.dart';
 import 'package:client_merchandise_control/features/home/application/home_controller.dart';
@@ -16,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 
+import 'support/live_storefront.dart';
 import 'support/product_image_assertions.dart';
 import 'support/store_readiness.dart';
 
@@ -39,7 +38,7 @@ void registerHomeSmoke({required bool requirePromotion}) {
       expect(find.byType(HomeScreen), findsOneWidget);
       final context = tester.element(find.byType(HomeScreen));
       final container = ProviderScope.containerOf(context);
-      await _waitForHomeData(tester, container);
+      await waitForLiveHome(tester, container);
 
       final state = container.read(homeControllerProvider);
       expect(state.status, HomeLoadStatus.data);
@@ -184,49 +183,5 @@ void registerHomeSmoke({required bool requirePromotion}) {
         'result': 'PASS',
       };
     },
-  );
-}
-
-Future<void> _waitForHomeData(
-  WidgetTester tester,
-  ProviderContainer container,
-) async {
-  for (var attempt = 0; attempt < 160; attempt += 1) {
-    final readiness = container.read(backendReadinessControllerProvider);
-    final home = container.read(homeControllerProvider);
-    if (readiness == BackendReadinessState.ready &&
-        home.status == HomeLoadStatus.data) {
-      await tester.pumpAndSettle(const Duration(milliseconds: 50));
-      return;
-    }
-    if (readiness != BackendReadinessState.initializing &&
-        readiness != BackendReadinessState.ready) {
-      fail('Readiness staging terminata in ${readiness.name}.');
-    }
-    if (home.status != HomeLoadStatus.loading &&
-        home.status != HomeLoadStatus.data) {
-      final failure = home.failure;
-      final failureSummary = failure == null
-          ? 'none'
-          : '${failure.kind.name}/${failure.code}';
-      fail(
-        'Home staging terminata in ${home.status.name}; '
-        'readiness=${readiness.name}; failure=$failureSummary.',
-      );
-    }
-    final exception = tester.takeException();
-    if (exception != null) fail('Eccezione Home staging: $exception');
-    await tester.pump(const Duration(milliseconds: 250));
-  }
-  final readiness = container.read(backendReadinessControllerProvider);
-  final home = container.read(homeControllerProvider);
-  final failure = home.failure;
-  final failureSummary = failure == null
-      ? 'none'
-      : '${failure.kind.name}/${failure.code}';
-  fail(
-    'Home staging senza dati o immagini verificate entro 40 secondi; '
-    'readiness=${readiness.name}; home=${home.status.name}; '
-    'failure=$failureSummary.',
   );
 }

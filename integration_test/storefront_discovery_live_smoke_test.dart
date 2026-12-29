@@ -1,6 +1,4 @@
 import 'package:client_merchandise_control/bootstrap.dart';
-import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
-import 'package:client_merchandise_control/core/backend/backend_readiness_state.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/core/config/app_environment.dart';
 import 'package:client_merchandise_control/features/catalog/application/catalog_controller.dart';
@@ -10,6 +8,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+
+import 'support/live_storefront.dart';
 
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -30,18 +30,18 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(CatalogScreen)),
     );
-    await _waitForDiscovery(
+    await waitForLiveCatalog(
       tester,
       container,
-      (state) => !state.isSearchActive,
+      criteria: (state) => !state.isSearchActive,
     );
 
     final controller = container.read(catalogControllerProvider.notifier);
     await controller.submitSearch('cafe');
-    await _waitForDiscovery(
+    await waitForLiveCatalog(
       tester,
       container,
-      (state) => state.searchQuery == 'cafe',
+      criteria: (state) => state.searchQuery == 'cafe',
     );
 
     var state = container.read(catalogControllerProvider);
@@ -54,13 +54,30 @@ void main() {
     final searchItemCount = state.items.length;
 
     await controller.clearSearch();
-    await controller.selectAvailability(StorefrontAvailability.available);
-    await controller.setDiscountedOnly(true);
-    await controller.selectSort(StorefrontCatalogSort.priceAscending);
-    await _waitForDiscovery(
+    await waitForLiveCatalog(
       tester,
       container,
-      (candidate) =>
+      criteria: (s) => !s.isSearchActive && !s.hasCatalogFilters,
+    );
+    await controller.selectAvailability(StorefrontAvailability.available);
+    await waitForLiveCatalog(
+      tester,
+      container,
+      criteria: (s) => s.availabilityFilter == StorefrontAvailability.available,
+    );
+    await controller.setDiscountedOnly(true);
+    await waitForLiveCatalog(
+      tester,
+      container,
+      criteria: (s) =>
+          s.discountedOnly &&
+          s.availabilityFilter == StorefrontAvailability.available,
+    );
+    await controller.selectSort(StorefrontCatalogSort.priceAscending);
+    await waitForLiveCatalog(
+      tester,
+      container,
+      criteria: (candidate) =>
           !candidate.isSearchActive &&
           candidate.availabilityFilter == StorefrontAvailability.available &&
           candidate.discountedOnly &&
@@ -99,36 +116,4 @@ void main() {
       'result': 'PASS',
     };
   });
-}
-
-Future<void> _waitForDiscovery(
-  WidgetTester tester,
-  ProviderContainer container,
-  bool Function(CatalogState state) criteria,
-) async {
-  for (var attempt = 0; attempt < 160; attempt += 1) {
-    final readiness = container.read(backendReadinessControllerProvider);
-    final catalog = container.read(catalogControllerProvider);
-    if (readiness == BackendReadinessState.ready &&
-        catalog.status == CatalogLoadStatus.data &&
-        criteria(catalog)) {
-      await tester.pumpAndSettle(const Duration(milliseconds: 50));
-      return;
-    }
-    if (readiness != BackendReadinessState.initializing &&
-        readiness != BackendReadinessState.ready) {
-      fail('Readiness staging terminata in ${readiness.name}.');
-    }
-    if (catalog.status != CatalogLoadStatus.loading &&
-        catalog.status != CatalogLoadStatus.data) {
-      fail(
-        'Discovery staging terminata in ${catalog.status.name}; '
-        'failure=${catalog.failure?.kind.name}/${catalog.failure?.code}.',
-      );
-    }
-    final exception = tester.takeException();
-    if (exception != null) fail('Eccezione discovery staging: $exception');
-    await tester.pump(const Duration(milliseconds: 250));
-  }
-  fail('Discovery staging non ha raggiunto lo stato atteso entro 40 secondi.');
 }

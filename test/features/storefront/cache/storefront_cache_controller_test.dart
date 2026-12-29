@@ -18,11 +18,62 @@ import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../../../integration_test/support/live_storefront.dart';
 import '../storefront_test_fixture.dart';
 
 const _shop = 'storefront-test';
 
 void main() {
+  for (final timeout in [true, false]) {
+    testWidgets(
+      'Smoke live attende il refresh della cache con timeout=$timeout',
+      (tester) async {
+        final fixture = validStorefrontHomeData();
+        final pending = Completer<StorefrontHomeData>();
+        final remote = _HomeRepository(() => pending.future);
+        final resources = await _resources(
+          readiness: BackendReadinessState.ready,
+          remote: remote,
+        );
+        addTearDown(resources.dispose);
+        await resources.cache.writeHome(shopSlug: _shop, data: fixture);
+        final container = resources.container;
+        container.read(homeControllerProvider);
+        await tester.pump();
+        expect(container.read(homeControllerProvider).isRefreshing, isTrue);
+        Timer(const Duration(milliseconds: 500), () {
+          if (timeout) {
+            pending.completeError(
+              const StorefrontFailure(
+                StorefrontFailureKind.timeout,
+                code: 'request_timeout',
+              ),
+            );
+          } else {
+            pending.complete(_homeWithName(fixture, 'Café live'));
+          }
+        });
+        if (timeout) {
+          TestFailure? rejected;
+          try {
+            await waitForLiveHome(tester, container);
+          } on TestFailure catch (failure) {
+            rejected = failure;
+          }
+          expect(rejected?.message, contains('timeout/request_timeout'));
+          expect(container.read(homeControllerProvider).isStale, isTrue);
+        } else {
+          await waitForLiveHome(tester, container);
+          expect(
+            container.read(homeControllerProvider).data!.featured.single.name,
+            'Café live',
+          );
+        }
+        expect(remote.calls, 1);
+      },
+    );
+  }
+
   test(
     'Home rende cache subito, revalida e persiste il risultato live',
     () async {

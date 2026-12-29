@@ -1,5 +1,12 @@
 # TASK-054 — Registro unico dei residui operativi
 
+## Controllo del 29 dicembre
+
+[Verifiche Storefront, schema e notifiche](controllo-2026-12-29.md).
+Due eventi senza riscontro nelle relazioni lette. Confermare in una
+seconda sessione qualificata prima di intervenire. Servono ancora offerta,
+ritiro, zona e slot. La matrice del 28 resta valida per le prove precedenti.
+
 ## Pilota del 28 dicembre
 
 [Matrice corrente, conteggi e ripresa](pilota-2026-12-28.md).

@@ -2675,3 +2675,14 @@ APPROVED tecnico sul delta Client di otto file, con i tre rilievi P2
 risolti. La replica sulle notifiche è stata approvata separatamente
 per il solo laboratorio. Il pilota autenticato sul TEST condiviso resta
 bloccato. Stato del task e review integrata invariati.
+
+## FIX Storefront del 29 dicembre — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Corretti gli stati di errore HTTP e la verifica delle risposte negli smoke.
+Separata la prova del dispositivo simulato. [Riproduzioni e verifica TEST](EVIDENCE/TASK-054/controllo-2026-12-29.md).
+
+## Re-review Storefront — CODEX_REVIEW_BLOCKED
+
+Riesame tecnico indipendente APPROVED dopo la correzione dei due rilievi
+sul salvataggio dei preferiti e del perimetro della prova push. Resta
+BLOCKED la review integrata per i gate condivisi, nativi e di distribuzione.

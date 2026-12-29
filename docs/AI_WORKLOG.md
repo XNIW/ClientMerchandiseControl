@@ -1,5 +1,12 @@
 # AI worklog
 
+## 2026-12-29 — TASK-054, errori Storefront e verifica degli smoke
+
+Home, catalogo e dettaglio distinguono gli errori HTTP dal ritiro di un
+prodotto o negozio. Gli smoke verificano la risposta remota e isolano i
+preferiti. [Regressioni e riscontri TEST](TASKS/EVIDENCE/TASK-054/controllo-2026-12-29.md).
+Il pilota resta bloccato. Nessuna modifica condivisa a schema o dati.
+
 ## 2026-12-28 — TASK-054, ricerca indirizzi
 
 Corrette le richieste scadute e la ripresa dopo cambio di contesto.

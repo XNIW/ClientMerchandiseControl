@@ -2686,3 +2686,14 @@ Separata la prova del dispositivo simulato. [Riproduzioni e verifica TEST](EVIDE
 Riesame tecnico indipendente APPROVED dopo la correzione dei due rilievi
 sul salvataggio dei preferiti e del perimetro della prova push. Resta
 BLOCKED la review integrata per i gate condivisi, nativi e di distribuzione.
+
+## FIX del pilota del 30 dicembre — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Corretto il controllo delle ricevute e della continuità dei sorgenti.
+[Regressioni, rilevazioni e replica TASK-032](EVIDENCE/TASK-054/controllo-2026-12-30.md).
+
+## Re-review del pilota — CODEX_REVIEW_BLOCKED
+
+APPROVED tecnico sul diff degli script dopo la correzione del rilievo P2
+sulle variazioni durante la build. Accesso, dati, provenienza e piloti
+condivisi restano bloccati. Nessun cambio al contratto del registro.

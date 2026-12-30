@@ -18,6 +18,7 @@ RPC = re.compile(r"['\"]((?:customer|storefront)_[a-z0-9_]+_v\d+)['\"]")
 FIELDS = ('identity_arguments', 'arguments', 'result', 'security_definer',
           'anon_execute', 'authenticated_execute', 'settings', 'definition_md5')
 READONLY_ROLE = 'supabase_read_only_user'
+FRESHNESS_POLICY = 'query_per_invocation_max_30_seconds_no_receipt_reuse'
 IDENTITY_SQL = """json_build_object(
  'current_user', current_user, 'session_user', session_user,
  'database', current_database(), 'transaction_read_only', current_setting('transaction_read_only'),
@@ -212,15 +213,32 @@ def connection_errors(snapshot):
             if observed.get(key) != value or type(observed.get(key)) is not type(value)]
 
 
+def client_sources_digest():
+    return hashlib.sha256(b''.join(
+        str(p.relative_to(ROOT)).encode() + b'\0' + p.read_bytes() + b'\0'
+        for p in sorted((ROOT / 'lib').rglob('*.dart')))).hexdigest()
+
+
+def endpoint_digest(endpoint):
+    if endpoint is None:
+        return None
+    return hashlib.sha256(json.dumps(endpoint, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
+def validate_live_timing(observed_at, started, finished, duration_ms):
+    observed = datetime.fromisoformat(observed_at.replace('Z', '+00:00'))
+    if observed.tzinfo is None or not (started.timestamp() - 5 <= observed.timestamp() <= finished.timestamp() + 5):
+        raise ValueError('stale_live_response')
+    if type(duration_ms) is not int or not 0 <= duration_ms <= 30000 or not 0 <= (finished - started).total_seconds() <= 35:
+        raise ValueError('live_query_expired')
+    return observed
+
+
 def live_receipt(manifest_bytes, config_bytes, snapshot, revision, started, finished, duration_ms, errors,
                  connection_type='direct', endpoint=None, connection_only=False):
     config = json.loads(config_bytes)
     target = connection_target(config, connection_type, endpoint)
-    observed = datetime.fromisoformat(snapshot['observed_at'].replace('Z', '+00:00'))
-    if observed.tzinfo is None or not (started.timestamp() - 5 <= observed.timestamp() <= finished.timestamp() + 5):
-        raise ValueError('stale_live_response')
-    if duration_ms < 0 or duration_ms > 30000 or (finished - started).total_seconds() > 35:
-        raise ValueError('live_query_expired')
+    observed = validate_live_timing(snapshot['observed_at'], started, finished, duration_ms)
     if not re.fullmatch(r'[0-9a-f]{40}', revision):
         raise ValueError('missing_revision')
     return {
@@ -229,14 +247,14 @@ def live_receipt(manifest_bytes, config_bytes, snapshot, revision, started, fini
         'schema_result': 'NOT_RUN' if connection_only or connection_errors(snapshot) else ('FAIL' if errors else 'PASS'),
         'connection': target, 'connection_identity': snapshot.get('connection_identity'),
         'connection_result': 'FAIL' if connection_errors(snapshot) else 'PASS',
-        'endpoint_metadata_sha256': hashlib.sha256(json.dumps(endpoint, sort_keys=True, separators=(',', ':')).encode()).hexdigest() if endpoint else None,
+        'endpoint_metadata_sha256': endpoint_digest(endpoint),
         'result': 'FAIL' if errors else 'PASS', 'client_commit': revision,
         'manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(),
         'config_sha256': hashlib.sha256(config_bytes).hexdigest(),
         'environment': config['APP_ENV'], 'project_ref': config['SUPABASE_URL'].split('//')[1].split('.')[0],
         'started_at_utc': started.isoformat(), 'checked_at_utc': finished.isoformat(),
         'server_observed_at': observed.isoformat(), 'duration_ms': duration_ms,
-        'freshness_policy': 'query_per_invocation_max_30_seconds_no_receipt_reuse',
+        'freshness_policy': FRESHNESS_POLICY,
         'rpcs': len(json.loads(manifest_bytes)['rpcs']),
         'errors': errors,
     }
@@ -326,9 +344,7 @@ def main():
                                    args.connection_type, endpoint, args.connection_only)
             receipt['source_dirty'] = bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True).strip())
             receipt['consumer_sources'] = manifest['consumer_sources']
-            receipt['client_sources_sha256'] = hashlib.sha256(b''.join(
-                str(p.relative_to(ROOT)).encode() + b'\0' + p.read_bytes() + b'\0'
-                for p in sorted((ROOT / 'lib').rglob('*.dart')))).hexdigest()
+            receipt['client_sources_sha256'] = client_sources_digest()
             if args.receipt:
                 descriptor = os.open(args.receipt, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
                 os.fchmod(descriptor, 0o600)

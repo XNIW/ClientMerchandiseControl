@@ -1,5 +1,12 @@
 # TASK-054 — Registro unico dei residui operativi
 
+## Controllo del 30 dicembre
+
+[Preflight, stato TEST e replica TASK-032](controllo-2026-12-30.md).
+Il fix delle ricevute è verificato in isolamento. Confermare le relazioni
+in una sessione indipendente. Non applicare i delta precedenti ai dati
+osservati. Restano aperti gli stessi prerequisiti guest e autenticati.
+
 ## Controllo del 29 dicembre
 
 [Verifiche Storefront, schema e notifiche](controllo-2026-12-29.md).

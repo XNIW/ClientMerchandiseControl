@@ -171,25 +171,39 @@ def preflight(config, folder):
     target_connection = gate['target_connection'](SERVICE, cfg, kind, meta)
     expected_target = gate['connection_target'](cfg, kind, meta)
     revision = client_revision()
-    manifest_hash = hashlib.sha256(gate['MANIFEST'].read_bytes()).hexdigest()
+    manifest_bytes = gate['MANIFEST'].read_bytes()
+    manifest_hash = hashlib.sha256(manifest_bytes).hexdigest()
+    manifest = json.loads(manifest_bytes)
+    sources_hash = gate['client_sources_digest']()
     for mode in ('connection-only', 'live'):
         target = folder / (str(time.time_ns()) + '-' + mode + '.json')
         started = dt.datetime.now(dt.timezone.utc)
-        command(['python3', '-B', GATE, '--' + mode, '--app-config', config, '--receipt', target], mode, timeout=40)
+        output = command(['python3', '-B', GATE, '--' + mode, '--app-config', config, '--receipt', target],
+                         mode, timeout=40)
         finished = dt.datetime.now(dt.timezone.utc)
         receipt = private(target)
+        # Vincolare il file all'unica risposta di questa invocazione, senza riportarla nei log.
+        prefix = b'BACKEND_LIVE_RECEIPT '
+        emitted = [line[len(prefix):] for line in output.splitlines() if line.startswith(prefix)]
+        require(emitted == [json.dumps(receipt, sort_keys=True).encode()], 'emissione ' + mode)
         first = dt.datetime.fromisoformat(receipt['started_at_utc'])
         last = dt.datetime.fromisoformat(receipt['checked_at_utc'])
+        gate['validate_live_timing'](receipt['server_observed_at'], first, last, receipt['duration_ms'])
         require(receipt['project_ref'] == PROJECT and receipt['result'] == 'PASS'
                 and receipt['client_commit'] == revision and receipt['manifest_sha256'] == manifest_hash
-                and started <= first <= last <= finished and (last - first).total_seconds() <= 35
+                and started <= first <= last <= finished
+                and receipt['endpoint_metadata_sha256'] == gate['endpoint_digest'](meta)
+                and receipt['client_sources_sha256'] == sources_hash
+                and receipt['consumer_sources'] == manifest['consumer_sources']
+                and receipt['rpcs'] == len(manifest['rpcs']) and receipt['reusable_for_upload'] is False
+                and type(receipt['source_dirty']) is bool and receipt['freshness_policy'] == gate['FRESHNESS_POLICY']
                 and receipt['scope'] == ('live_schema' if mode == 'live' else 'live_connection_identity')
                 and receipt['schema_version'] == 2 and receipt['errors'] == []
                 and not gate['connection_errors'](receipt)
                 and receipt['connection'] == expected_target and receipt['config_sha256'] == checksum
                 and receipt['environment'] == 'staging' and receipt['connection_result'] == 'PASS'
-                and (mode != 'live' or receipt['schema_result'] == 'PASS'), 'ricevuta ' + mode)
-    return config_hash, target_connection
+                and receipt['schema_result'] == ('PASS' if mode == 'live' else 'NOT_RUN'), 'ricevuta ' + mode)
+    return config_hash, target_connection, {'client': revision, 'sources': sources_hash, 'contract': manifest_hash}
 
 
 def observe(folder, m, connection, phase, expected, order=None, quote=None):
@@ -456,13 +470,29 @@ def client_revision():
     return revision
 
 
-def bind_inputs(action, folder, contents, config):
+def bind_inputs(action, folder, contents, config, attested=None):
     binding = {
         'manifest': hashlib.sha256(contents).hexdigest(),
         'config': hashlib.sha256(config.read_bytes()).hexdigest(),
         'client': client_revision(),
     }
     path = folder / 'inputs.json'
+    if action == 'retry-revocations':
+        # La revoca usa l'installazione esistente, senza ricompilare il target.
+        original = private(path)
+        require(all(original[k] == v for k, v in binding.items()), 'input della revoca cambiati')
+        return original
+    gate = runpy.run_path(str(GATE))
+    binding['sources'] = gate['client_sources_digest']()
+    binding['contract'] = hashlib.sha256(gate['MANIFEST'].read_bytes()).hexdigest()
+    support = ROOT / 'integration_test/support'
+    files = [ROOT / 'pubspec.lock', ROOT / 'integration_test/customer_order_staging_test.dart']
+    files.extend(support / (name + '.dart') for name in (
+        'order_journey', 'native_ios_semantics', 'staging_cart_port', 'staging_order_manifest',
+        'staging_session', 'store_readiness'))
+    binding['pilot'] = {str(f.relative_to(ROOT)): hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
+    if attested is not None:
+        require(all(binding[k] == v for k, v in attested.items()), 'sorgenti cambiate durante il preflight')
     if action == 'prepare':
         require(not any((folder / f'{name}.json').exists()
                         for name in ('baseline', 'start', 'journey', 'bundle')), 'directory già usata')
@@ -472,7 +502,7 @@ def bind_inputs(action, folder, contents, config):
             with path.open('x') as out:
                 os.fchmod(out.fileno(), 0o600)
                 json.dump(binding, out)
-    require(private(path) == binding, 'manifest, configurazione o revisione cambiati')
+    require(private(path) == binding, 'manifest, configurazione, sorgenti o revisione cambiati')
     return binding
 
 
@@ -543,8 +573,8 @@ def run(action, config, folder, m, ios, contents, device):
                 'installazione non attestata')
         retry_revocations(device, folder, m)
         return
-    fingerprint, connection = preflight(config, folder)
-    binding = bind_inputs(action, folder, contents, config)
+    fingerprint, connection, attested = preflight(config, folder)
+    binding = bind_inputs(action, folder, contents, config, attested)
     if action == 'verify':
         bundle = private(folder / 'bundle.json')
         require(bundle['inputs'] == binding and re.fullmatch('[a-f0-9]{64}', bundle['sha256']), 'bundle TEST')

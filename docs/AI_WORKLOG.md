@@ -1,5 +1,12 @@
 # AI worklog
 
+## 2026-12-30 — TASK-054, ricevute del pilota TEST
+
+Vincolati ricevute, contratto e sorgenti alle fasi di acquisto e verifica.
+Riesaminata la variazione dei sorgenti durante la build. Riprodotti in
+replica i residui TASK-032. [Verifiche e limiti](TASKS/EVIDENCE/TASK-054/controllo-2026-12-30.md).
+La review integrata resta bloccata.
+
 ## 2026-12-29 — TASK-054, errori Storefront e verifica degli smoke
 
 Home, catalogo e dettaglio distinguono gli errori HTTP dal ritiro di un

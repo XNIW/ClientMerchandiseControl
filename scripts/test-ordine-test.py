@@ -97,43 +97,80 @@ class PilotTest(unittest.TestCase):
         cfg = {"APP_ENV": "staging", "SUPABASE_URL": f"https://{pilot.PROJECT}.supabase.co"}
         self.save("input.json", cfg)
         gate = pilot.runpy.run_path(str(pilot.GATE))
-        target = gate["connection_target"](cfg)
-        digest = pilot.hashlib.sha256(self.input.read_bytes()).hexdigest()
+        manifest = gate["MANIFEST"].read_bytes()
+        parsed = json.loads(manifest)
         identity = dict(current_user=gate['READONLY_ROLE'], session_user=gate['READONLY_ROLE'],
                         database="postgres", transaction_read_only="on", superuser=False,
                         create_role=False, create_db=False, replication=False)
         revision = pilot.client_revision()
-        for fault in ("", "connection-only", "live", "bytes", "stale", "scope", "role", "commit"):
-            stages = []
+        source_hash = pilot.hashlib.sha256(b"".join(
+            str(p.relative_to(pilot.ROOT)).encode() + b"\0" + p.read_bytes() + b"\0"
+            for p in sorted((pilot.ROOT / "lib").rglob("*.dart")))).hexdigest()
+        endpoint = {
+            "schema_version": 1, "environment": "staging", "project_ref": pilot.PROJECT,
+            "connection_type": "session-pooler", "port": 5432, "database": "postgres",
+            "host": "aws-0-region-test.pooler.supabase.com", "username": f"{gate['READONLY_ROLE']}.{pilot.PROJECT}",
+            "sslmode": "verify-full", "source": {"kind": "supabase-dashboard-connect",
+                "url": f"https://supabase.com/dashboard/project/{pilot.PROJECT}"},
+        }
+        self.save("pooler.json", endpoint)
+        for kind, meta in (("direct", None), ("session-pooler", endpoint)):
+            env = {"CMC_BACKEND_PGSERVICE": pilot.SERVICE, "CMC_BACKEND_CONNECTION_TYPE": kind}
+            if meta:
+                env["CMC_BACKEND_ENDPOINT_METADATA"] = str(self.folder / "pooler.json")
+            for target in ("connection-only", "live"):
+                for fault in ("", "destination", "bytes", "stale", "scope", "role", "commit",
+                              "server", "duration", "consumers", "endpoint", "sources", "disk",
+                              "missing", "ambiguous", "schema", "snapshot", "count", "reusable", "policy", "dirty"):
+                    stages = []
 
-            def invoke(args, step, **kwargs):
-                if args[0] == "dart":
-                    return b"a" * 64
-                if args[0] == "git":
-                    return revision.encode()
-                stages.append(step)
-                instant = dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=int(fault == "stale"))
-                self.save(args[-1].name, {
-                    "project_ref": pilot.PROJECT, "environment": "staging", "result": "PASS",
-                    "started_at_utc": instant.isoformat(), "checked_at_utc": instant.isoformat(),
-                    "schema_version": 2, "errors": [], "client_commit": "other" if fault == "commit" else revision,
-                    "manifest_sha256": pilot.hashlib.sha256(gate["MANIFEST"].read_bytes()).hexdigest(),
-                    "scope": "live_schema" if step == "live" or fault == "scope" else "live_connection_identity",
-                    "connection_identity": {} if fault == "role" else identity,
-                    "connection": {} if fault == step else target, "connection_result": "PASS",
-                    "schema_result": "PASS" if step == "live" else "NOT_RUN",
-                    "config_sha256": digest if fault != "bytes" else "b" * 64,
-                })
+                    def invoke(args, step, **kwargs):
+                        if args[0] == "dart":
+                            return b"a" * 64
+                        if args[0] == "git":
+                            return revision.encode()
+                        stages.append(step)
+                        instant = dt.datetime.now(dt.timezone.utc)
+                        snap = dict(observed_at=instant.isoformat(), connection_identity=identity)
+                        receipt = gate["live_receipt"](manifest, self.input.read_bytes(), snap, revision,
+                                                       instant, instant, 0, [], kind, meta, step == "connection-only")
+                        receipt.update(consumer_sources=parsed["consumer_sources"], source_dirty=False,
+                                       client_sources_sha256=source_hash)
+                        if target == step:
+                            expired = (instant - dt.timedelta(hours=1)).isoformat()
+                            receipt.update({
+                                "destination": {"connection": {}}, "bytes": {"config_sha256": "b" * 64},
+                                "stale": {"started_at_utc": expired, "checked_at_utc": expired, "server_observed_at": expired},
+                                "scope": {"scope": "live_schema" if step == "connection-only" else "live_connection_identity"},
+                                "role": {"connection_identity": {}}, "commit": {"client_commit": "other"},
+                                "policy": {"freshness_policy": "expired"}, "dirty": {"source_dirty": None},
+                                "server": {"server_observed_at": expired}, "duration": {"duration_ms": 31000},
+                                "consumers": {"consumer_sources": {}}, "endpoint": {"endpoint_metadata_sha256": "b" * 64},
+                                "sources": {"client_sources_sha256": "b" * 64},
+                                "schema": {"schema_result": "PASS" if step == "connection-only" else "NOT_RUN"},
+                                "snapshot": {"scope": "snapshot"}, "count": {"rpcs": 0}, "reusable": {"reusable_for_upload": True},
+                            }.get(fault, {}))
+                        line = b"BACKEND_LIVE_RECEIPT " + json.dumps(receipt, sort_keys=True).encode()
+                        if target == step and fault == "disk":
+                            receipt["source_dirty"] = True
+                        self.save(args[-1].name, receipt)
+                        if target == step and fault == "missing":
+                            return b""
+                        if target == step and fault == "ambiguous":
+                            return line + b"\n" + line
+                        return line
 
-            with self.subTest(fault=fault), patch.object(pilot, "command", side_effect=invoke), \
-                    patch.dict(pilot.os.environ, {"CMC_BACKEND_PGSERVICE": pilot.SERVICE}, clear=True):
-                if fault:
-                    with self.assertRaises(RuntimeError):
-                        pilot.preflight(self.input, self.folder)
-                else:
-                    _, conn = pilot.preflight(self.input, self.folder)
-                    self.assertIn("default_transaction_read_only=on", conn)
-                    self.assertEqual(stages, ["connection-only", "live"])
+                    with self.subTest(kind=kind, step=target, fault=fault), \
+                            patch.object(pilot, "command", side_effect=invoke), patch.dict(pilot.os.environ, env, clear=True):
+                        if fault:
+                            with self.assertRaises((RuntimeError, ValueError)):
+                                pilot.preflight(self.input, self.folder)
+                            self.assertEqual(stages[-1], target)
+                        else:
+                            _, conn, verified = pilot.preflight(self.input, self.folder)
+                            self.assertEqual(verified["sources"], source_hash)
+                            self.assertIn("default_transaction_read_only=on", conn)
+                            self.assertEqual(stages, ["connection-only", "live"])
 
     def test_checker_writes_both_receipts_for_the_runner_without_conversion(self):
         # Trasporto PostgreSQL e attestazione Dart simulati. Le ricevute restano nel
@@ -167,8 +204,9 @@ class PilotTest(unittest.TestCase):
             self.assertEqual(args[:3], ["python3", "-B", pilot.GATE])
             steps.append(step)
             with patch.object(sys, "argv", list(map(str, args[2:]))), patch.object(sp, "run", side_effect=transport), \
-                    contextlib.redirect_stdout(io.StringIO()):
+                    contextlib.redirect_stdout(io.StringIO()) as capture:
                 self.assertEqual(gate["main"](), 0)
+            return capture.getvalue().strip().encode()
 
         with patch.object(pilot, "command", side_effect=invoke), \
                 patch.dict(pilot.os.environ, {"CMC_BACKEND_PGSERVICE": pilot.SERVICE,
@@ -292,13 +330,46 @@ class PilotTest(unittest.TestCase):
             device.stop_failed.assert_called_with(9)
             self.assertEqual(device.start.call_count, 2)
 
+    def test_prepared_sources_must_survive_build_and_verification(self):
+        manifest = self.example_manifest()
+        self.save('input.json', {'STOREFRONT_SHOP_SLUG': manifest['shop']})
+        contents = json.dumps(manifest).encode()
+        digest = pilot.runpy.run_path(str(pilot.GATE))['client_sources_digest']()
+        pilot.bind_inputs('prepare', self.folder, contents, self.input)
+        self.save('baseline.json', dict(visible=True, scope=True, counts=pilot.BASELINE, order=None))
+        real_path = pilot.runpy.run_path
+        revision = pilot.client_revision().encode()
+        state = {'digest': digest}
+
+        def load_gate(name):
+            return {**real_path(name), 'client_sources_digest': lambda: state['digest']}
+
+        def invoke(args, step, **kwargs):
+            if args[0] == 'flutter':
+                state['digest'] = 'b' * 64
+            return revision
+
+        with patch.object(pilot.runpy, 'run_path', side_effect=load_gate), \
+                patch.object(pilot, 'preflight', return_value=('digest', 'conn', {'sources': digest})), \
+                patch.object(pilot, 'command', side_effect=invoke), \
+                patch.object(pilot, 'bundle_digest', side_effect=RuntimeError('bundle prematuro')) as bundle, patch.object(pilot, 'observe') as observe:
+            with self.assertRaisesRegex(RuntimeError, 'sorgenti'):
+                pilot.run('run', self.input, self.folder, manifest, True, contents, None)
+            self.assertNotEqual(state['digest'], digest)
+            for phase in ('run', 'verify'):
+                with self.assertRaisesRegex(RuntimeError, 'sorgenti'):
+                    pilot.bind_inputs(phase, self.folder, contents, self.input)
+            bundle.assert_not_called()
+            observe.assert_not_called()
+        self.assertFalse((self.folder / 'bundle.json').exists())
+
     def test_start_read_failure_does_not_consume_bundle(self):
         manifest = self.example_manifest()
         self.save('input.json', {'STOREFRONT_SHOP_SLUG': manifest['shop']})
         contents = json.dumps(manifest).encode()
-        pilot.bind_inputs('prepare', self.folder, contents, self.input)
+        digest = pilot.bind_inputs('prepare', self.folder, contents, self.input)['sources']
         self.save('baseline.json', dict(visible=True, scope=True, counts=pilot.BASELINE, order=None))
-        with patch.object(pilot, 'preflight', return_value=('digest', 'conn')), \
+        with patch.object(pilot, 'preflight', return_value=('digest', 'conn', {'sources': digest})), \
                 patch.object(pilot, 'command', return_value=pilot.client_revision().encode()), \
                 patch.object(pilot, 'bundle_digest', return_value='b' * 64), \
                 patch.object(pilot, 'observe', side_effect=RuntimeError('offline')) as observe:

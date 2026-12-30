@@ -64,26 +64,26 @@ CustomerAddress checkoutTestCustomerAddress({
   updatedAt: checkoutTestNow,
 );
 
-CustomerDeliveryContext checkoutTestDeliveryContext() =>
-    CustomerDeliveryContext(
-      ownerUserId: checkoutTestOwner,
-      shopSlug: 'storefront-test',
-      mode: CustomerDeliveryMode.delivery,
-      addressId: checkoutTestAddress,
-      pickupPointId: null,
-      pickupPointName: null,
-      serviceabilityStatus: DeliveryServiceabilityStatus.serviceable,
-      deliveryZoneId: checkoutTestZone,
-      deliveryZoneName: 'Santiago centro',
-      estimatedFeeClp: 2500,
-      earliestSlotStartsAt: checkoutTestNow.add(const Duration(days: 1)),
-      earliestSlotEndsAt: checkoutTestNow.add(
-        const Duration(days: 1, hours: 2),
-      ),
-      version: 1,
-      selectedAt: checkoutTestNow,
-      serverTime: checkoutTestNow,
-    );
+CustomerDeliveryContext checkoutTestDeliveryContext({
+  int version = 1,
+  DateTime? selectedAt,
+}) => CustomerDeliveryContext(
+  ownerUserId: checkoutTestOwner,
+  shopSlug: 'storefront-test',
+  mode: CustomerDeliveryMode.delivery,
+  addressId: checkoutTestAddress,
+  pickupPointId: null,
+  pickupPointName: null,
+  serviceabilityStatus: DeliveryServiceabilityStatus.serviceable,
+  deliveryZoneId: checkoutTestZone,
+  deliveryZoneName: 'Santiago centro',
+  estimatedFeeClp: 2500,
+  earliestSlotStartsAt: checkoutTestNow.add(const Duration(days: 1)),
+  earliestSlotEndsAt: checkoutTestNow.add(const Duration(days: 1, hours: 2)),
+  version: version,
+  selectedAt: selectedAt ?? checkoutTestNow,
+  serverTime: checkoutTestNow,
+);
 
 CustomerDeliveryContext checkoutTestPickupContext({
   String owner = checkoutTestOwner,
@@ -110,11 +110,15 @@ final class TestDeliveryContextController extends DeliveryContextController {
     this.authenticated = true,
     this.owner = checkoutTestOwner,
     this.initialDelivery = false,
+    this.deliveryVersion = 1,
+    this.deliverySelectedAt,
     this.withoutContext = false,
   });
 
   final String owner;
   final bool initialDelivery;
+  final int deliveryVersion;
+  final DateTime? deliverySelectedAt;
   final bool withoutContext;
 
   final bool authenticated;
@@ -126,7 +130,10 @@ final class TestDeliveryContextController extends DeliveryContextController {
     context: !authenticated || withoutContext
         ? null
         : initialDelivery
-        ? checkoutTestDeliveryContext()
+        ? checkoutTestDeliveryContext(
+            version: deliveryVersion,
+            selectedAt: deliverySelectedAt,
+          )
         : checkoutTestPickupContext(owner: owner),
   );
 

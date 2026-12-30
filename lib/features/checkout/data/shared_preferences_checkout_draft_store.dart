@@ -170,7 +170,13 @@ List<CheckoutLocalDraft> _decodeDrafts(String encoded) {
 String _encode(CheckoutLocalDraft draft) {
   _validateDraft(draft);
   return jsonEncode({
-    'version': 4,
+    // L'envelope multi-account resta v5. La singola bozza conserva il
+    // formato v4 finché non occorre ricordare una zona rifiutata.
+    'version': draft.rejectedDeliverySelectedAt == null ? 4 : 6,
+    if (draft.rejectedDeliverySelectedAt != null)
+      'rejectedDeliverySelectedAt': draft.rejectedDeliverySelectedAt!
+          .toUtc()
+          .toIso8601String(),
     'ownerSubjectId': draft.ownerSubjectId,
     'shopSlug': draft.shopSlug,
     'step': draft.step.name,
@@ -217,8 +223,9 @@ CheckoutLocalDraft _decode(String encoded) {
             'pendingOperation',
             'updatedAt',
           }
-        : const {
+        : {
             'version',
+            if (version == 6) 'rejectedDeliverySelectedAt',
             'ownerSubjectId',
             'shopSlug',
             'step',
@@ -229,12 +236,16 @@ CheckoutLocalDraft _decode(String encoded) {
             'updatedAt',
           },
   );
-  if (version != 1 && version != 2 && version != 3 && version != 4) {
+  if (version != 1 &&
+      version != 2 &&
+      version != 3 &&
+      version != 4 &&
+      version != 6) {
     throw const FormatException('checkout_draft_version');
   }
   final selectionMap = _strictMap(
     root['selection'],
-    version == 4
+    (version == 4 || version == 6)
         ? const {
             'mode',
             'addressId',
@@ -315,10 +326,13 @@ CheckoutLocalDraft _decode(String encoded) {
       paymentMethod: version >= 3
           ? _paymentMethod(selectionMap['paymentMethod'])
           : null,
-      deliveryContextVersion: version == 4
+      deliveryContextVersion: (version == 4 || version == 6)
           ? _optionalInteger(selectionMap, 'deliveryContextVersion')
           : null,
     ),
+    rejectedDeliverySelectedAt: version == 6
+        ? _date(root, 'rejectedDeliverySelectedAt')
+        : null,
     quoteId: _optionalString(root, 'quoteId'),
     orderId: version >= 2 ? _optionalString(root, 'orderId') : null,
     pendingOperation: pending,

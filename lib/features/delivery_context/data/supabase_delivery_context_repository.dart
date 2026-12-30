@@ -185,6 +185,12 @@ CustomerDeliveryContext _parse(
   if (contextVersion is! int || contextVersion < 0) {
     throw const FormatException('context_version');
   }
+  final persisted =
+      payload['apiVersion'] == 'customer-delivery-context.v1' &&
+      (contextVersion > 0 || payload['status'] == 'ok');
+  if (persisted && contextVersion == 0) {
+    throw const FormatException('context_version');
+  }
   final fee = payload['estimatedFeeClp'];
   if (fee != null && (fee is! int || fee < 0 || fee > 999999999999)) {
     throw const FormatException('delivery_fee');
@@ -203,7 +209,9 @@ CustomerDeliveryContext _parse(
     earliestSlotStartsAt: _optionalDate(payload, 'earliestSlotStartsAt'),
     earliestSlotEndsAt: _optionalDate(payload, 'earliestSlotEndsAt'),
     version: contextVersion,
-    selectedAt: _optionalDate(payload, 'selectedAt') ?? serverTime,
+    selectedAt: persisted
+        ? _selectionTime(payload)
+        : _optionalDate(payload, 'selectedAt') ?? serverTime,
     serverTime: serverTime,
   );
 }
@@ -286,6 +294,20 @@ String? _safeOptional(Map<String, Object?> payload, String key, int maxRunes) {
     throw const FormatException('delivery_context_safe_text');
   }
   return value;
+}
+
+// Una rilettura aggiorna serverTime anche senza una nuova scelta del cliente.
+// DateTime.parse accetta anche date locali e normalizza giorni inesistenti.
+DateTime _selectionTime(Map<String, Object?> payload) {
+  final value = _string(payload, 'selectedAt');
+  final match = RegExp(
+    r'^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,6})?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$',
+  ).firstMatch(value);
+  if (match == null ||
+      !DateTime.parse('${match[1]}Z').toIso8601String().startsWith(match[1]!)) {
+    throw const FormatException('context_selected_at');
+  }
+  return DateTime.parse(value).toUtc();
 }
 
 DateTime _date(Map<String, Object?> payload, String key) {

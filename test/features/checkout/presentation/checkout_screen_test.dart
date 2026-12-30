@@ -35,6 +35,8 @@ void main() {
     required FakeCheckoutRepository repository,
     bool authenticated = true,
     bool initialDelivery = false,
+    int deliveryVersion = 1,
+    DateTime? deliverySelectedAt,
     Locale locale = const Locale('es', 'CL'),
     ThemeMode themeMode = ThemeMode.light,
     TextScaler textScaler = TextScaler.noScaling,
@@ -101,6 +103,8 @@ void main() {
           () => TestDeliveryContextController(
             authenticated: authenticated,
             initialDelivery: initialDelivery,
+            deliveryVersion: deliveryVersion,
+            deliverySelectedAt: deliverySelectedAt,
           ),
         ),
         checkoutCartRefreshProvider.overrideWithValue(() async {}),
@@ -295,6 +299,114 @@ void main() {
         },
       );
     }
+  }
+  for (final version in [1, 8]) {
+    testWidgets(
+      'zona ritirata, cambio modalità e nuova selezione v$version dopo v7',
+      (tester) async {
+        final repository = FakeCheckoutRepository()
+          ..createOutcomes.add(
+            checkoutTestResponse(status: CheckoutRemoteStatus.unsupportedZone),
+          );
+        final draft = MemoryCheckoutDraftStore();
+        await tester.pumpWidget(
+          buildApp(
+            repository: repository,
+            initialDelivery: true,
+            deliveryVersion: 7,
+            draftStore: draft,
+          ),
+        );
+        await tester.pumpAndSettle();
+        for (final key in [
+          'checkout-mode-delivery',
+          'checkout-next-mode',
+          'checkout-next-destination',
+          'checkout-slot-$checkoutTestDeliverySlot',
+          'checkout-next-slot',
+          'checkout-payment-cashOnDelivery',
+          'checkout-create-quote',
+        ]) {
+          final target = find.byKey(ValueKey(key));
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+        expect(
+          find.text(
+            'La dirección quedó fuera de la zona de entrega seleccionada.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('checkout-manage-addresses')),
+          findsOneWidget,
+        );
+        final next = find.byKey(const ValueKey('checkout-next-destination'));
+        void blocked() {
+          expect(tester.widget<FilledButton>(next).onPressed, isNull);
+          expect(
+            find.byKey(
+              const ValueKey('checkout-slot-$checkoutTestDeliverySlot'),
+            ),
+            findsNothing,
+          );
+        }
+
+        blocked();
+        for (final key in [
+          'checkout-back-step',
+          'checkout-mode-pickup',
+          'checkout-mode-delivery',
+          'checkout-next-mode',
+        ]) {
+          final target = find.byKey(ValueKey(key));
+          await tester.ensureVisible(target);
+          await tester.pumpAndSettle();
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
+        blocked();
+        Future<void> reopen(int v, DateTime selectedAt) async {
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+          await tester.pumpWidget(
+            buildApp(
+              repository: repository,
+              initialDelivery: true,
+              deliveryVersion: v,
+              deliverySelectedAt: selectedAt,
+              draftStore: draft,
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        await reopen(7, checkoutTestNow);
+        blocked();
+        final saved = await draft.read(
+          ownerSubjectId: checkoutTestOwner,
+          shopSlug: 'storefront-test',
+        );
+        expect(saved!.step, CheckoutStep.destination);
+        expect(saved.selection.slotId, isNull);
+        expect(saved.pendingOperation, isNull);
+        expect(saved.quoteId, isNull);
+        expect(saved.selection.addressId, isNull);
+        await reopen(version, checkoutTestNow.add(const Duration(seconds: 1)));
+        expect(tester.widget<FilledButton>(next).onPressed, isNotNull);
+        await tester.tap(next);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('checkout-slot-$checkoutTestDeliverySlot')),
+          findsOneWidget,
+        );
+        expect(repository.createRequests, hasLength(1));
+        expect(repository.orderRequests, isEmpty);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
   testWidgets('la prenotazione non eredita il costo della consegna', (
     tester,

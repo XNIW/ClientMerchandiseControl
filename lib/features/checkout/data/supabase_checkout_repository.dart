@@ -554,7 +554,27 @@ CheckoutRemoteResponse _parseCheckoutResponse(
       payload['apiVersion'] != 'customer-checkout.v2') {
     throw const FormatException('checkout_response_version');
   }
-  final status = _remoteStatus(_requiredString(payload, 'status'));
+  final code = _requiredString(payload, 'status');
+  // Solo create_v2 può restituire direttamente l'esito della verifica
+  // della destinazione, prima di creare il preventivo.
+  final contextMode =
+      payload['apiVersion'] == 'customer-checkout.v2' &&
+          payload.length == 3 &&
+          payload.containsKey('serverTime')
+      ? expectedSelection?.mode
+      : null;
+  final status = switch ((contextMode, code)) {
+    (
+      CheckoutFulfillmentMode.pickup || CheckoutFulfillmentMode.delivery,
+      'temporarilyUnavailable',
+    ) =>
+      CheckoutRemoteStatus.slotUnavailable,
+    (CheckoutFulfillmentMode.pickup, 'unsupported') =>
+      CheckoutRemoteStatus.pickupUnavailable,
+    (CheckoutFulfillmentMode.delivery, 'unsupported') =>
+      CheckoutRemoteStatus.unsupportedZone,
+    _ => _remoteStatus(code),
+  };
   final idempotent = payload['idempotent'] ?? false;
   if (idempotent is! bool) {
     throw const FormatException('checkout_response_idempotent');

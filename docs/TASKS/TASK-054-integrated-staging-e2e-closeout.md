@@ -2697,3 +2697,15 @@ Corretto il controllo delle ricevute e della continuità dei sorgenti.
 APPROVED tecnico sul diff degli script dopo la correzione del rilievo P2
 sulle variazioni durante la build. Accesso, dati, provenienza e piloti
 condivisi restano bloccati. Nessun cambio al contratto del registro.
+
+## FIX R07 del 30 dicembre — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Riprodotte le risposte di indisponibilità e mancata copertura. Corretti
+il riconoscimento del rifiuto, il ritorno alla scelta e la persistenza
+del blocco fino a nuova conferma. [Evidenza e limiti](EVIDENCE/TASK-054/controllo-2026-12-30.md).
+
+## Re-review R07 del 30 dicembre — CODEX_REVIEW_BLOCKED
+
+Due riesami indipendenti APPROVED sul delta tecnico, inclusi persistenza
+del rifiuto, ripartenza della versione e validità di `selectedAt`. Nessun
+P0/P1/P2 residuo nel delta. Verifica integrata ancora bloccata dai gate TEST.

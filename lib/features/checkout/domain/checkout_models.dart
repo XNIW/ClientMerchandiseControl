@@ -578,6 +578,7 @@ final class CheckoutLocalDraft {
     required this.step,
     required this.selection,
     required this.updatedAt,
+    this.rejectedDeliverySelectedAt,
     this.quoteId,
     this.orderId,
     this.pendingOperation,
@@ -587,6 +588,7 @@ final class CheckoutLocalDraft {
   final String shopSlug;
   final CheckoutStep step;
   final CheckoutSelection selection;
+  final DateTime? rejectedDeliverySelectedAt;
   final String? quoteId;
   final String? orderId;
   final CheckoutPendingOperation? pendingOperation;
@@ -605,6 +607,7 @@ final class CheckoutLocalDraft {
   }) {
     return CheckoutLocalDraft(
       ownerSubjectId: ownerSubjectId,
+      rejectedDeliverySelectedAt: rejectedDeliverySelectedAt,
       shopSlug: shopSlug,
       step: step ?? this.step,
       selection: selection ?? this.selection,

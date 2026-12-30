@@ -104,6 +104,46 @@ void main() {
     },
   );
 
+  test(
+    'rifiuto di zona persiste per selezione confermata e account senza indirizzo',
+    () async {
+      await store.save(
+        CheckoutLocalDraft(
+          ownerSubjectId: _owner,
+          shopSlug: 'storefront-test',
+          step: CheckoutStep.destination,
+          selection: const CheckoutSelection(
+            mode: CheckoutFulfillmentMode.delivery,
+          ),
+          rejectedDeliverySelectedAt: _now,
+          updatedAt: _now,
+        ),
+      );
+      final draft = await store.read(
+        ownerSubjectId: _owner,
+        shopSlug: 'storefront-test',
+      );
+      expect(draft?.rejectedDeliverySelectedAt, _now);
+      expect(draft?.selection.addressId, isNull);
+      expect(
+        draft?.copyWith(step: CheckoutStep.mode).rejectedDeliverySelectedAt,
+        _now,
+      );
+      expect(
+        await store.read(ownerSubjectId: _owner, shopSlug: 'storefront-other'),
+        isNull,
+      );
+      await store.save(_draft());
+      expect(
+        (await store.read(
+          ownerSubjectId: _owner,
+          shopSlug: 'storefront-test',
+        ))?.rejectedDeliverySelectedAt,
+        isNull,
+      );
+    },
+  );
+
   test('draft v1 resta leggibile e migra senza inventare order ID', () async {
     preferences.values[SharedPreferencesCheckoutDraftStore.storageKey] =
         '{"version":1,"ownerSubjectId":"$_owner",'

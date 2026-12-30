@@ -20,6 +20,7 @@ final class CheckoutState {
     this.options,
     this.paymentOptions,
     this.deliveryContext,
+    this.rejectedDeliverySelectedAt,
     this.quote,
     this.order,
     this.pendingOperation,
@@ -70,6 +71,7 @@ final class CheckoutState {
   final StorefrontFulfillmentOptions? options;
   final StorefrontPaymentOptions? paymentOptions;
   final CustomerDeliveryContext? deliveryContext;
+  final DateTime? rejectedDeliverySelectedAt;
   final CheckoutQuote? quote;
   final CheckoutOrder? order;
   final CheckoutPendingOperation? pendingOperation;
@@ -172,6 +174,7 @@ final class CheckoutState {
     Object? options = _checkoutUnset,
     Object? paymentOptions = _checkoutUnset,
     Object? deliveryContext = _checkoutUnset,
+    DateTime? rejectedDeliverySelectedAt,
     Object? quote = _checkoutUnset,
     Object? order = _checkoutUnset,
     Object? pendingOperation = _checkoutUnset,
@@ -193,6 +196,8 @@ final class CheckoutState {
       paymentOptions: identical(paymentOptions, _checkoutUnset)
           ? this.paymentOptions
           : paymentOptions as StorefrontPaymentOptions?,
+      rejectedDeliverySelectedAt:
+          rejectedDeliverySelectedAt ?? this.rejectedDeliverySelectedAt,
       deliveryContext: identical(deliveryContext, _checkoutUnset)
           ? this.deliveryContext
           : deliveryContext as CustomerDeliveryContext?,

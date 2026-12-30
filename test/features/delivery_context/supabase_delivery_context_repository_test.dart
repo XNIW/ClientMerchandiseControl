@@ -29,6 +29,42 @@ void main() {
     },
   );
 
+  test('solo la preview può basarsi sull’ora di lettura', () async {
+    final payload = _payload()..remove('selectedAt');
+    final repository = SupabaseDeliveryContextRepository(port: _Port(payload));
+    final preview = await repository.preview(
+      shopSlug: _shop,
+      mode: CustomerDeliveryMode.pickup,
+      pickupPointId: _point,
+    );
+    expect(preview.selectedAt, preview.serverTime);
+    payload['apiVersion'] = 'customer-delivery-context.v1';
+    payload['serverTime'] = '2026-08-24T12:00:00Z';
+    for (final value in [null, '2026-08-24T10:00:00', '2026-02-31T12:00:00Z']) {
+      if (value != null) payload['selectedAt'] = value;
+      final error = throwsA(
+        isA<DeliveryContextRepositoryException>().having(
+          (e) => e.kind,
+          'kind',
+          DeliveryContextFailureKind.unexpected,
+        ),
+      );
+      await expectLater(repository.read(shopSlug: _shop), error);
+      await expectLater(
+        repository.select(
+          shopSlug: _shop,
+          mode: CustomerDeliveryMode.pickup,
+          pickupPointId: _point,
+          expectedVersion: 3,
+        ),
+        error,
+      );
+    }
+    payload['selectedAt'] = '2026-08-23T08:00:00.123456-04:00';
+    final value = await repository.read(shopSlug: _shop);
+    expect(value!.selectedAt, DateTime.utc(2026, 8, 23, 12, 0, 0, 123, 456));
+  });
+
   test('identità shop diversa fallisce chiusa', () async {
     final repository = SupabaseDeliveryContextRepository(
       port: _Port({..._payload(), 'shopSlug': 'other-shop'}),

@@ -3,7 +3,8 @@
 ## Controllo del 30 dicembre
 
 [Preflight, stato TEST e replica TASK-032](controllo-2026-12-30.md).
-Il fix delle ricevute è verificato in isolamento. Confermare le relazioni
+Verificati in isolamento ricevute e rifiuto del preventivo R07. Il cambio
+di orario a parità di slot richiede ancora la decisione Admin. Confermare le relazioni
 in una sessione indipendente. Non applicare i delta precedenti ai dati
 osservati. Restano aperti gli stessi prerequisiti guest e autenticati.
 

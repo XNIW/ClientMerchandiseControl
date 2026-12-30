@@ -64,3 +64,30 @@ Riprendere dall'identità readonly e dalla verifica delle relazioni.
 Tenere distinti consenso sulle equivalenze, trattamento dei dati,
 ripristino e finestra operatore. Il pilota richiede il gate ufficiale
 superato, fixture isolate e login Google sul dispositivo dedicato.
+
+## R07 · Rifiuto del preventivo v2
+
+Su Supabase locale con 217 migrazioni Admin, la RPC reale ha assegnato
+l'ultima capacità ad A (preventivo di 1.100 CLP). A B ha restituito
+`temporarilyUnavailable`, poi `unsupported` con il punto disabilitato.
+Un solo preventivo e zero ordini. La transazione di prova è stata annullata.
+
+Il Client classificava entrambi come errori inattesi. Ora distingue i due
+esiti solo nella risposta minima della creazione v2. Permette di cambiare
+fascia o destinazione e impedisce di riutilizzare la destinazione respinta
+alla riapertura. Per sbloccarla occorre una scelta successiva comprovata
+da `selectedAt`, anche se la versione del contesto riparte da 1.
+Le letture autenticate di contesti salvati prive dell'istante valido sono
+rifiutate. La preview continua a funzionare senza questo campo.
+
+`flutter test --no-pub --reporter expanded test/features/checkout/ test/features/delivery_context/`
+PASS, 228 test, exit 0 dopo riproduzione su parser e schermate in spagnolo.
+Il manifest cambia le due impronte dei consumer. Invariati RPC e registro.
+Solo le bozze con un rifiuto pendente usano la riga v6. Un downgrade al
+lettore precedente rende il contenitore v5 con tali righe illeggibile
+fino al superamento del rifiuto nella versione aggiornata. Conservare il
+journal. Il vincolo Admin per il cambio di orario a parità di slot resta
+separato. Non è stato applicato alcun aggiornamento SQL condiviso.
+
+Riesame indipendente del diff dei 12 file e dei log, APPROVED tecnico
+da due reviewer dopo le correzioni. Review integrata BLOCKED.

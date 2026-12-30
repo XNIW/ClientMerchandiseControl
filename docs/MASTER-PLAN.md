@@ -17,7 +17,7 @@
 - **Prossima azione autorizzata**: completare l'accesso readonly, verificare
   i due eventi TEST, decidere la provenienza e coordinare la riconciliazione
   con Admin e TASK-146 prima del pilota OAuth R13–14.
-  [Controllo del pilota e replica TASK-032 del 30 dicembre](TASKS/EVIDENCE/TASK-054/controllo-2026-12-30.md).
+  [R07, controllo del pilota e replica TASK-032 del 30 dicembre](TASKS/EVIDENCE/TASK-054/controllo-2026-12-30.md).
   [Verifica TEST e Storefront del 29 dicembre](TASKS/EVIDENCE/TASK-054/controllo-2026-12-29.md).
   [Prove del 28 dicembre e matrice](TASKS/EVIDENCE/TASK-054/pilota-2026-12-28.md)
   con il [riesame R26](TASKS/EVIDENCE/TASK-054/r26-2026-12-28.md)

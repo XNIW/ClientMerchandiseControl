@@ -495,6 +495,72 @@ void main() {
     }
   });
 
+  for (final mode in [
+    CheckoutFulfillmentMode.pickup,
+    CheckoutFulfillmentMode.delivery,
+  ]) {
+    final pickup = mode == CheckoutFulfillmentMode.pickup;
+    final request = CheckoutQuoteCreateRequest(
+      shopSlug: 'storefront-test',
+      cartVersion: 7,
+      idempotencyKey: _idempotencyId,
+      selection: CheckoutSelection(
+        mode: mode,
+        addressId: pickup ? null : _addressId,
+        pickupPointId: pickup ? _pointId : null,
+        slotId: pickup ? _pickupSlotId : _deliverySlotId,
+        deliveryContextVersion: 3,
+      ),
+    );
+    for (final status in ['temporarilyUnavailable', 'unsupported']) {
+      test(
+        'creazione v2 $mode interpreta $status solo come rifiuto del contesto',
+        () async {
+          final payload = {
+            'apiVersion': 'customer-checkout.v2',
+            'status': status,
+            'serverTime': _now.toIso8601String(),
+          };
+          port.response = payload;
+          final result = await repository.createQuote(request);
+          expect(result.quote, isNull);
+          expect(
+            result.status,
+            status == 'temporarilyUnavailable'
+                ? CheckoutRemoteStatus.slotUnavailable
+                : pickup
+                ? CheckoutRemoteStatus.pickupUnavailable
+                : CheckoutRemoteStatus.unsupportedZone,
+          );
+          expect(port.calls.single.$1, 'customer_checkout_quote_create_v2');
+          final invalid = throwsA(
+            isA<CheckoutRepositoryException>().having(
+              (e) => e.kind,
+              'tipo',
+              CheckoutFailureKind.unexpected,
+            ),
+          );
+          await expectLater(
+            repository.readQuote(
+              shopSlug: 'storefront-test',
+              cartVersion: 7,
+              quoteId: _quoteId,
+            ),
+            invalid,
+          );
+          for (final malformed in [
+            {...payload, 'apiVersion': 'customer-checkout.v1'},
+            {...payload, 'quoteId': _quoteId},
+            {...payload, 'status': 'notAStatus'},
+          ]) {
+            port.response = malformed;
+            await expectLater(repository.createQuote(request), invalid);
+          }
+        },
+      );
+    }
+  }
+
   test('risposta minimale mappa gli errori di dominio', () async {
     for (final entry in const {
       'cart_version_conflict': CheckoutRemoteStatus.cartVersionConflict,

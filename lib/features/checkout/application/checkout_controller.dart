@@ -233,7 +233,8 @@ final class CheckoutController extends Notifier<CheckoutState> {
         ? 'none'
         : '${deliveryContext.mode.name}:${deliveryContext.addressId}:'
               '${deliveryContext.pickupPointId}:${deliveryContext.version}:'
-              '${deliveryContext.serviceabilityStatus.name}';
+              '${deliveryContext.serviceabilityStatus.name}:'
+              '${deliveryContext.selectedAt.microsecondsSinceEpoch}';
     final nextContext =
         '$shopSlug|${identity.subjectId}|${cart.version}|$addressRevision|'
         '$deliveryRevision|$checkoutContextReady|'
@@ -920,12 +921,21 @@ final class CheckoutController extends Notifier<CheckoutState> {
         );
         return;
       }
+      // La versione riparte da 1 quando si elimina l'indirizzo. Solo
+      // selectedAt cambia a ogni nuova selezione, anche dopo la ricreazione
+      // del contesto. serverTime cambia anche a una semplice rilettura.
+      final rejected = draft?.rejectedDeliverySelectedAt;
+      final blocked =
+          rejected != null &&
+          (deliveryContext == null ||
+              !deliveryContext.selectedAt.isAfter(rejected));
+      final currentDelivery = blocked ? null : deliveryContext;
       final selection = _sanitizeSelection(
         draft?.selection ?? const CheckoutSelection(),
         options,
         paymentOptions,
         addresses,
-        deliveryContext,
+        currentDelivery,
       );
       final previous = draft?.selection;
       final sameDestination =
@@ -990,7 +1000,8 @@ final class CheckoutController extends Notifier<CheckoutState> {
         cart: cart,
         options: options,
         paymentOptions: paymentOptions,
-        deliveryContext: deliveryContext,
+        deliveryContext: currentDelivery,
+        rejectedDeliverySelectedAt: blocked ? rejected : null,
         quote: quote,
         pendingOperation: pendingOperation,
         failureKind:
@@ -1505,8 +1516,19 @@ final class CheckoutController extends Notifier<CheckoutState> {
     if (failure == CheckoutFailureKind.slotUnavailable) {
       return _handleUnavailableSlot(context);
     }
+    final changeAddress =
+        failure == CheckoutFailureKind.unsupportedZone &&
+        state.selection.mode == CheckoutFulfillmentMode.delivery;
     final next = state.copyWith(
-      quote: quote,
+      step: changeAddress ? CheckoutStep.destination : state.step,
+      rejectedDeliverySelectedAt: changeAddress
+          ? state.deliveryContext?.selectedAt
+          : null,
+      deliveryContext: changeAddress ? null : state.deliveryContext,
+      selection: changeAddress
+          ? const CheckoutSelection(mode: CheckoutFulfillmentMode.delivery)
+          : state.selection,
+      quote: changeAddress ? null : quote,
       pendingOperation: null,
       failureKind: failure,
       isBusy: false,
@@ -1585,6 +1607,7 @@ final class CheckoutController extends Notifier<CheckoutState> {
               shopSlug: context.shopSlug,
               step: value.step,
               selection: value.selection,
+              rejectedDeliverySelectedAt: value.rejectedDeliverySelectedAt,
               quoteId: value.quote?.id,
               orderId: value.order?.id,
               pendingOperation: value.pendingOperation,

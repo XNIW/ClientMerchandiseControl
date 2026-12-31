@@ -26,6 +26,16 @@ vuoti, inclusi quelli contenenti solo spazi e il marcatore Unicode BOM.
   differiti nel negozio guest. NOT_RUN i sei smoke e gli ordini condivisi.
   Nessuna modifica alle due notifiche storiche.
 
+### Riesame delle ricevute su CI
+
+CA-04/T-04. Su `d33117c9` il job [Quality](https://github.com/XNIW/ClientMerchandiseControl/actions/runs/53040192146/job/164237491703)
+ha rifiutato le ricevute di riavvio di cut e delivery. L’import del modulo
+non imposta la maschera privata della CLI. Riprodotto con `umask 022`,
+exit 1. Le nuove ricevute di osservazione, riavvio, viaggio e bundle sono
+create in modo esclusivo con permessi 0600 fin dall’apertura. Verificato
+anche il rifiuto di un file reso leggibile da altri. Stessi 21 test PASS
+con maschere 022, 077 e 000, exit 0. Nessuna modifica al workflow.
+
 ## Controllo del 31 dicembre
 
 [Selezione del ritiro e riscontro TEST](controllo-2026-12-31.md).

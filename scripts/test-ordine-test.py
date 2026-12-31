@@ -3,6 +3,7 @@ import json
 import datetime as dt
 import contextlib
 import io
+import os
 import sys
 import uuid
 from pathlib import Path
@@ -260,8 +261,13 @@ class PilotTest(unittest.TestCase):
                 device.start.side_effect = [12, 21]
                 device.read.side_effect = lambda name: files.get(name, b'')
                 device.write.side_effect = files.__setitem__
-                with contextlib.redirect_stdout(io.StringIO()):
-                    pilot.exercise(device, folder, m, 'fixture')
+                # L'import del modulo non passa dall'umask privata della CLI.
+                previous = os.umask(0o022)
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        pilot.exercise(device, folder, m, 'fixture')
+                finally:
+                    os.umask(previous)
                 device.stop.assert_called_once_with(12)
                 self.assertEqual([x.args[3] for x in observe.call_args_list], ['before', 'commit', 'offline', 'end'])
                 restart = pilot.read_restart(folder)
@@ -269,6 +275,9 @@ class PilotTest(unittest.TestCase):
                 journey = pilot.private(folder / 'journey.json')
                 check_markers(device, m, 21, folder, journey)
                 self.assertEqual(journey, dict(order=order, quote=quote, namespace='example'))
+                (folder / 'restart.json').chmod(0o644)
+                with self.assertRaisesRegex(RuntimeError, 'file privato 0600'):
+                    pilot.read_restart(folder)
 
     def test_preflight_binds_both_receipts_to_the_target_and_frozen_bytes(self):
         cfg = {"APP_ENV": "staging", "SUPABASE_URL": f"https://{pilot.PROJECT}.supabase.co"}

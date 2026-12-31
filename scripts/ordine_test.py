@@ -48,6 +48,12 @@ def private(path):
     return json.loads(path.read_bytes())
 
 
+def new_receipt(path, *, binary=False):
+    # La ricevuta nasce privata anche quando il runner viene importato.
+    return open(path, 'xb' if binary else 'x',
+                opener=lambda name, flags: os.open(name, flags, 0o600))
+
+
 def check_case(m, slug):
     case, name = m['case'], m['namespace']
     require(re.fullmatch('cmc054r-[0-9]{14}-(double|before|timeout|cut|delivery)-(android|ios)', name)
@@ -224,7 +230,7 @@ def observe(folder, m, connection, phase, expected, order=None, quote=None):
     require(raw, 'negozio o fascia non visibili')
     result = json.loads(raw)
     require(result.get('visible') is True, 'osservatore o visibilità RLS dei contatori')
-    with (folder / (phase + '.json')).open('xb') as handle:
+    with new_receipt(folder / (phase + '.json'), binary=True) as handle:
         handle.write(raw)
     verify(matches_observation(result, expected, order), 'conteggi ' + phase)
     print(phase, result['counts'], flush=True)
@@ -478,7 +484,7 @@ def exercise(device, folder, m, connection):
         device.write(name + 'killed', json.dumps({'pid': pid, 'upperBoundMs': bound}).encode())
         old, pid = pid, device.start()
         verify(old != pid, 'riavvio')
-        with (folder / 'restart.json').open('x') as out:
+        with new_receipt(folder / 'restart.json') as out:
             json.dump({'first': old, 'second': pid, 'upperBoundMs': bound}, out)
         wait('offline', 60)
         observe(folder, m, connection, 'offline', ACCEPTED, order, quote)
@@ -488,7 +494,7 @@ def exercise(device, folder, m, connection):
         time_bound(commit, released)
     wait('pass', 620)
     observe(folder, m, connection, 'end', ACCEPTED, order, quote)
-    with (folder / 'journey.json').open('x') as out:
+    with new_receipt(folder / 'journey.json') as out:
         json.dump({'quote': quote, 'order': order, 'namespace': m['namespace']}, out)
     print('PASS UI e contatori. Verifica Admin e dismissione della fixture separate.')
 
@@ -694,7 +700,7 @@ def run(action, config, folder, m, ios, contents, device):
     artifact = 'build/ios/iphonesimulator/Runner.app' if ios else 'build/app/outputs/flutter-apk/app-debug.apk'
     digest = bundle_digest(artifact)
     observe(folder, m, connection, 'start', BASELINE)
-    with (folder / 'bundle.json').open('x') as out:
+    with new_receipt(folder / 'bundle.json') as out:
         json.dump({'inputs': binding, 'sha256': digest}, out)
     device.install(artifact)
     require(bundle_digest(artifact) == digest, 'bundle cambiato durante installazione')

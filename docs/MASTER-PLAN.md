@@ -15,8 +15,9 @@
 - **Stato release train**: OPERATIONAL_COMPLETION
 - **Review integrata**: BLOCKED — gate nativi/live distinti; QUALITY-RR-01 chiuso
 - **Prossima azione autorizzata**: completare l'accesso readonly, verificare
-  i due eventi TEST, decidere la provenienza e coordinare la riconciliazione
+  i due eventi TEST, dimostrare la provenienza 13+4 e coordinare la riconciliazione
   con Admin e TASK-146 prima del pilota OAuth R13–14.
+  [Verifica delle ricevute e protezione del pilota](TASKS/EVIDENCE/TASK-054/residuals.md#pilota-del-31-dicembre).
   [Scelta del ritiro e riscontro TEST del 31 dicembre](TASKS/EVIDENCE/TASK-054/controllo-2026-12-31.md).
   [R07, controllo del pilota e replica TASK-032 del 30 dicembre](TASKS/EVIDENCE/TASK-054/controllo-2026-12-30.md).
   [Verifica TEST e Storefront del 29 dicembre](TASKS/EVIDENCE/TASK-054/controllo-2026-12-29.md).

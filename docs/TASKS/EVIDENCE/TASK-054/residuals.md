@@ -1,13 +1,39 @@
 # TASK-054 — Registro unico dei residui operativi
 
+## Pilota del 31 dicembre
+
+CA-04/T-04, R13–R14. In isolamento la pulizia poteva rimuovere l’app
+anche con un ordine o preventivo diverso da quello osservato. Riprodotti
+anche PID e tempi malformati. Ora la pulizia confronta i marker nativi
+con le ricevute e l’ultima verifica indipendente nei cinque scenari.
+In caso di discordanza conservare installazione e journal. Non rilanciare
+un caso con `start.json` o `bundle.json`. La pulizia locale riguarda
+l’installazione. La dismissione dei dati server resta separata.
+Durante la review, una ricerca di 41 emoji o di 80 caratteri più spazio
+superava la preparazione Python e falliva sul dispositivo. Il runner misura
+ora il testo originale in unità UTF-16 come Dart e rifiuta valori nulli o
+vuoti, inclusi quelli contenenti solo spazi e il marcatore Unicode BOM.
+
+- PASS su host, exit 0. `python3 -B scripts/test-ordine-test.py` (21),
+  `python3 -B scripts/test-backend-compatibility.py` (30) e
+  `python3 -B scripts/check-backend-compatibility.py --source-only` (57 RPC).
+- CA-02/T-02. FAIL dello snapshot TEST alle 21:03 UTC, exit 1. Invariati
+  32/57 RPC, 1/2 indici e 13/17 revisioni canoniche. Le decisioni sulla
+  provenienza 13+4, R07 e R20 sono state prese. Restano da provare
+  equivalenze e contratti su TEST. Nessuna deroga al validatore.
+- CA-06/T-06. BLOCKED prima della connessione indipendente, exit 2 per
+  passfile assente. Mancano ancora offerta, punto, zona, fasce e pagamenti
+  differiti nel negozio guest. NOT_RUN i sei smoke e gli ordini condivisi.
+  Nessuna modifica alle due notifiche storiche.
+
 ## Controllo del 31 dicembre
 
 [Selezione del ritiro e riscontro TEST](controllo-2026-12-31.md).
 R06–R07 corretti lato presentazione. Resta da vincolare lato Admin la
 fascia approvata. Il negozio guest richiede il titolare autorizzato per
-promozione, punto, zona e fasce. Servono ancora credenziale readonly,
-seconda lettura delle notifiche e decisioni distinte su provenienza,
-R07 e R20. Nessun pilota avviato.
+promozione, punto, zona e fasce. Al primo controllo mancavano la credenziale
+readonly, la seconda lettura delle notifiche e le decisioni su provenienza,
+R07 e R20. Per le decisioni successive vedere [il pilota](#pilota-del-31-dicembre).
 
 ## Controllo del 30 dicembre
 

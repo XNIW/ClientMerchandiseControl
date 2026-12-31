@@ -65,9 +65,21 @@ def check_case(m, slug):
             and m['unitPrice'] * 2 == m['subtotal'] <= m['expectedTotal']
             and (delivery or m['expectedTotal'] == m['subtotal'])
             and m['mode'] == ('delivery' if delivery else 'pickup')
-            and 0 < len(m['query'].strip()) <= 80, 'fixture')
-    until = dt.datetime.fromisoformat(m['expiresAt'].replace('Z', '+00:00'))
-    require(0 < (until - dt.datetime.now(dt.timezone.utc)).total_seconds() <= 3600, 'finestra scaduta')
+            and isinstance(m['query'], str) and m['query'].replace('\ufeff', '').strip()
+            # Dart usa String.length in unità UTF-16 sulla query originale.
+            and len(m['query'].encode('utf-16-le')) <= 80 * 2, 'fixture')
+    stamp = name.split('-')[1]
+    require(isinstance(m['expiresAt'], str) and re.fullmatch(
+        r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)',
+        m['expiresAt']), 'scadenza UTC')
+    try:
+        start = dt.datetime.strptime(stamp, '%Y%m%d%H%M%S').replace(tzinfo=dt.timezone.utc)
+        until = dt.datetime.fromisoformat(m['expiresAt'].replace('Z', '+00:00'))
+    except ValueError as exc:
+        raise RuntimeError('data UTC non valida') from exc
+    require(start.strftime('%Y%m%d%H%M%S') == stamp and
+            start <= dt.datetime.now(dt.timezone.utc) < until <= start + dt.timedelta(hours=1),
+            'finestra scaduta o incoerente')
 
 
 def counts_sql(m, quote=None, consumed=False):
@@ -214,8 +226,16 @@ def observe(folder, m, connection, phase, expected, order=None, quote=None):
     require(result.get('visible') is True, 'osservatore o visibilità RLS dei contatori')
     with (folder / (phase + '.json')).open('xb') as handle:
         handle.write(raw)
-    verify(result['scope'] is True and result['counts'] == expected and result['order'] == order, 'conteggi ' + phase)
+    verify(matches_observation(result, expected, order), 'conteggi ' + phase)
     print(phase, result['counts'], flush=True)
+
+
+def matches_observation(data, counts, order):
+    # In Python 1 == True e 0 == False. I contatori SQL sono interi, mai booleani.
+    return (isinstance(data, dict) and set(data) == {'visible', 'scope', 'counts', 'order'}
+            and data['visible'] is True and data['scope'] is True
+            and data['order'] == order and data['counts'] == counts
+            and all(type(value) is int for value in data['counts']))
 
 
 class Device:
@@ -250,7 +270,14 @@ class Device:
         require(re.fullmatch('[a-z0-9][a-z0-9.-]*', name), 'nome')
         if self.ios:
             f = self.folder() / name
-            return f.read_bytes() if f.is_file() else b''
+            try:
+                f.lstat()
+            except FileNotFoundError:
+                return b''
+            require(not f.is_symlink() and f.is_file(), 'file di controllo iOS')
+            raw = f.read_bytes()
+            require(raw, 'marker iOS incompleto')
+            return raw
         # exec-out può restituire la diagnostica di cat su stdout con exit 0.
         raw = self.call('shell', '-T', 'run-as', APP, 'sh', '-c',
                         f"'cd files || exit 1; if [ -e {name} ]; then "
@@ -318,7 +345,7 @@ class Device:
             require(result.returncode == 1 and not result.stderr.strip()
                     and (self.ios or not result.stdout.strip()), 'controllo PID fallito')
 
-    def cleanup(self):
+    def cleanup(self, folder):
         if self.exists():
             self.owned()
             name = json.loads(self.contents)['namespace']
@@ -331,11 +358,81 @@ class Device:
             require(isinstance(marker, dict) and set(marker) == {'pid'}
                     and type(marker['pid']) is int and marker['pid'] > 0,
                     'pulizia sospesa, verificare revoche e journal')
+            # La revoca sul dispositivo da sola non prova l'esito del viaggio.
+            # Non ripetere login o preflight su un caso già scaduto.
+            require(not any(self.read(name + suffix) for suffix in ('.fail', '.extra', '.retry-revocations')),
+                    'marker contraddittori')
+            require(not any((folder / f'revocation-{tag}.json').exists() for tag in ('pending', 'process')),
+                    'revoca pendente')
+            inputs = private(folder / 'inputs.json')
+            bundle = private(folder / 'bundle.json')
+            require(inputs['manifest'] == hashlib.sha256(self.contents).hexdigest()
+                    and bundle['inputs'] == inputs and re.fullmatch('[a-f0-9]{64}', bundle['sha256']),
+                    'manifest o bundle del caso non verificato')
+            manifest = json.loads(self.contents)
+            journey = verify_receipts(folder, manifest)
+            self.check_order_markers(manifest, marker['pid'], folder, journey)
+            checks = list(folder.glob('verify-*.json'))
+            require(checks and all(re.fullmatch(r'verify-[0-9]+\.json', p.name) for p in checks),
+                    'verifica indipendente richiesta')
+            last = max(checks, key=lambda p: int(p.stem.split('-')[1]))
+            verify(matches_observation(private(last), ACCEPTED, journey['order']),
+                   'ultima verifica indipendente')
+            self.owned()
             if self.ios:
                 self.call('uninstall', self.device, APP)
             else:
                 self.call('uninstall', APP)
         require(not self.exists(), 'app residua')
+
+    def check_order_markers(self, manifest, final_pid, folder, journey):
+        # Prima di eliminare il journal confrontare i file del dispositivo
+        # con le ricevute dell'host. Non riportare i parametri nei log.
+        name, case = manifest['namespace'], manifest['case']
+
+        def read_marker(key, expected_pid):
+            try:
+                data = json.loads(self.read(name + '.' + key))
+            except ValueError:
+                raise Failure('marker nativo incompleto') from None
+            verify(isinstance(data, dict) and type(data.get('pid')) is int
+                   and data['pid'] == expected_pid, 'PID marker ' + key)
+            return data
+
+        first_pid = final_pid
+        upper = 10000
+        if case in ('cut', 'delivery'):
+            restart = read_restart(folder)
+            verify(restart['second'] == final_pid, 'PID finale')
+            first_pid = restart['first']
+            upper = restart['upperBoundMs']
+            killed = read_marker('killed', first_pid)
+            verify(type(killed.get('upperBoundMs')) is int and killed['upperBoundMs'] == upper,
+                   'durata riavvio')
+            read_marker('offline', final_pid)
+        else:
+            verify(case in ('before', 'double', 'timeout')
+                   and not self.read(name + '.killed') and not self.read(name + '.offline'),
+                   'riavvio inatteso')
+
+        before = read_marker('before', first_pid)
+        commit = read_marker('commit', first_pid)
+        # In before il primo tentativo si ferma prima della trasmissione.
+        attempts = 2 if case == 'before' else 1
+        verify(isinstance(before.get('params'), dict)
+               and before['params'].get('p_quote_id') == journey['quote']
+               and commit.get('id') == journey['order']
+               and type(commit.get('attempts')) is int and commit['attempts'] == attempts
+               and type(commit.get('elapsedMs')) is int
+               and 0 <= commit['elapsedMs'] < upper, 'marker ordine')
+
+
+def read_restart(folder):
+    restart = private(folder / 'restart.json')
+    verify(isinstance(restart, dict) and set(restart) == {'first', 'second', 'upperBoundMs'}
+           and all(type(value) is int and value > 0 for value in restart.values())
+           and restart['first'] != restart['second'] and restart['upperBoundMs'] < 10000, 'processi')
+    return restart
 
 
 def time_bound(commit, released):
@@ -357,7 +454,7 @@ def exercise(device, folder, m, connection):
                 if raw.startswith(b'{') or raw == b'invio inatteso':
                     verify(marker == key, 'errore Client')
                     result = json.loads(raw)
-                    verify(result['pid'] == pid, 'processo errato')
+                    verify(type(result['pid']) is int and result['pid'] == pid and pid > 0, 'processo errato')
                     return result
             time.sleep(0.12)
         raise Failure('timeout ' + key)
@@ -377,7 +474,7 @@ def exercise(device, folder, m, connection):
     if m['case'] in ('cut', 'delivery'):
         device.stop(pid)
         bound = time_bound(commit, released)
-        verify(commit['attempts'] == 1, 'invio ripetuto')
+        verify(type(commit['attempts']) is int and commit['attempts'] == 1, 'invio ripetuto')
         device.write(name + 'killed', json.dumps({'pid': pid, 'upperBoundMs': bound}).encode())
         old, pid = pid, device.start()
         verify(old != pid, 'riavvio')
@@ -530,12 +627,10 @@ def verify_receipts(folder, m):
     expected = dict(baseline=BASELINE, start=BASELINE, before=QUOTED, commit=ACCEPTED, end=ACCEPTED)
     if m['case'] in ('cut', 'delivery'):
         expected['offline'] = ACCEPTED
-        restart = private(folder / 'restart.json')
-        verify(restart['first'] != restart['second'] and 0 < restart['upperBoundMs'] < 10000, 'processi')
+        read_restart(folder)
     for phase, counts in expected.items():
-        verify(private(folder / (phase + '.json')) == {
-            'visible': True, 'scope': True, 'counts': counts,
-            'order': order if counts == ACCEPTED else None}, 'ricevuta ' + phase)
+        verify(matches_observation(private(folder / (phase + '.json')), counts,
+                                   order if counts == ACCEPTED else None), 'ricevuta ' + phase)
     return journey
 
 
@@ -557,7 +652,7 @@ def main():
     if args.action in ('run', 'retry-revocations', 'cleanup'):
         device = Device(ios, os.environ.get('CMC_SIM_ID' if ios else 'CMC_ANDROID_SERIAL', ''), contents)
     if args.action == 'cleanup':
-        device.cleanup()
+        device.cleanup(folder)
         print('PASS installazione rimossa. Audit e dati server non modificati.')
         return
     with snapshot(args.config, folder) as config:
@@ -584,8 +679,7 @@ def run(action, config, folder, m, ios, contents, device):
     if action == 'prepare':
         observe(folder, m, connection, 'baseline', BASELINE)
         return
-    require(private(folder / 'baseline.json') == {
-        'visible': True, 'scope': True, 'counts': BASELINE, 'order': None}, 'baseline')
+    require(matches_observation(private(folder / 'baseline.json'), BASELINE, None), 'baseline')
     require(not (folder / 'start.json').exists() and not (folder / 'bundle.json').exists(),
             'run già avviata')
     target = ['ios', '--simulator'] if ios else ['apk']

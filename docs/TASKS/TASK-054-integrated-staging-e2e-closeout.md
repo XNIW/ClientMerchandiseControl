@@ -2723,3 +2723,26 @@ Due riesami indipendenti APPROVED sul delta tecnico di nove file dopo
 le correzioni sul ritorno alla Home, la risposta tardiva del contesto e
 la rilettura con titolare esplicito. La review integrata resta bloccata
 dalle prove obbligatorie su TEST e sui dispositivi.
+
+## Decisione del 31 dicembre 2026 — runner standard e chiusura condizionata
+
+Il titolare autorizza la pubblicazione su main del runner e dei test. La
+conferma preventiva per la chiusura vale solo dopo review integrata APPROVED,
+gate obbligatori reali, nessun P0/P1/P2 pertinente e pulizia verificata.
+Restano esclusi produzione, deploy e attivazione del task successivo.
+
+## Review del pilota — CODEX_REVIEW_CHANGES_REQUIRED_TO_FIX
+
+Il confronto tra marker e ricevute era incompleto, anche nei casi senza
+riavvio. La perdita del journal impedirebbe il recupero di un esito incerto.
+
+## FIX R13–R14 — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Vincolati finestra UTC, tipi dei conteggi, identità dei processi, ordine
+e preventivo. [Regressioni e impedimenti](EVIDENCE/TASK-054/residuals.md#pilota-del-31-dicembre).
+
+## Re-review R13–R14 — CODEX_REVIEW_BLOCKED
+
+APPROVED tecnico sul runner standard e sui relativi test dopo verifica
+indipendente dei cinque scenari. Restano da provare acquisti e recuperi
+sul servizio condiviso. La conferma condizionata non è stata applicata.

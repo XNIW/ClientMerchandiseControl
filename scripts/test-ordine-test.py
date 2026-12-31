@@ -90,8 +90,185 @@ class PilotTest(unittest.TestCase):
             for value in (b"", b'{"pid":12', b'{"pid":true}', b'{"pid":0}'):
                 read.side_effect = [contents, value]
                 with self.assertRaises(RuntimeError):
-                    device.cleanup()
+                    device.cleanup(self.folder)
             self.assertEqual(call.call_count, 1)
+
+    def test_ios_interrupted_marker_is_not_absent(self):
+        with patch.object(pilot.Device, "folder", return_value=self.folder):
+            device = object.__new__(pilot.Device)
+            device.ios = True
+            path = self.folder / "abc.extra"
+            self.assertEqual(device.read(path.name), b"")
+            path.touch()
+            with self.assertRaises(RuntimeError):
+                device.read(path.name)
+            path.unlink()
+            path.symlink_to(self.folder / "absent")
+            with self.assertRaises(RuntimeError):
+                device.read(path.name)
+
+    def test_window_is_bound_to_namespace_utc(self):
+        manifest = self.example_manifest()
+        now = dt.datetime.now(dt.timezone.utc)
+        def shifted(minutes):
+            return (now + dt.timedelta(minutes=minutes)).strftime('%Y%m%d%H%M%S')
+        for stamp in (shifted(-2880), shifted(180), '20260230000000', shifted(-50)):
+            name = 'cmc054r-' + stamp + '-cut-ios'
+            bad = dict(manifest, namespace=name, shop=name+'-s', secondShop=name+'-t')
+            with self.subTest(stamp=stamp), self.assertRaises(RuntimeError):
+                pilot.check_case(bad, bad['shop'])
+        pilot.check_case(manifest, manifest['shop'])
+
+    def test_query_limit_matches_dart_utf16_before_trimming(self):
+        manifest = self.example_manifest()
+        for query in ('a' * 80, '☕' * 80, '🍎' * 40):
+            pilot.check_case(dict(manifest, query=query), manifest['shop'])
+        for query in ('a' * 80 + ' ', '🍎' * 41, ' \ufeff ', None):
+            with self.subTest(query=query), self.assertRaises(RuntimeError):
+                pilot.check_case(dict(manifest, query=query), manifest['shop'])
+
+    def test_cleanup_conflicting_markers_and_receipts(self):
+        m = self.example_manifest()
+        m['namespace'] = m['namespace'].replace('-ios', '-android')
+        m.update(shop=m['namespace']+'-s', secondShop=m['namespace']+'-t')
+        name = m['namespace']
+        contents = json.dumps(m).encode()
+        files = {pilot.INPUT: contents, name + '.pass': b'{"pid":2}'}
+        markers = {
+            'before': dict(pid=1, params={'p_quote_id': 'Q'}),
+            'commit': dict(pid=1, id='O', attempts=1, elapsedMs=18),
+            'killed': dict(pid=1, upperBoundMs=530),
+            'offline': dict(pid=2),
+        }
+        for key, value in markers.items():
+            files[name + '.' + key] = json.dumps(value).encode()
+        self.save('journey.json', dict(quote='Q', order='O', namespace=name))
+        self.save('restart.json', dict(first=1, second=2, upperBoundMs=530))
+        inputs = {'manifest': pilot.hashlib.sha256(contents).hexdigest()}
+        self.save('inputs.json', inputs)
+        self.save('bundle.json', {'inputs': inputs, 'sha256': 'a' * 64})
+        accepted = dict(visible=True, scope=True, counts=pilot.ACCEPTED, order='O')
+        for stage in ('baseline', 'start', 'before', 'commit', 'offline', 'end'):
+            counts = (pilot.QUOTED if stage == 'before' else
+                      pilot.BASELINE if stage in ('baseline', 'start') else pilot.ACCEPTED)
+            self.save(stage+'.json', dict(accepted, counts=counts, order='O' if counts == pilot.ACCEPTED else None))
+        with patch.object(pilot.Device, 'call', return_value=b'CMC054TEST') as call, \
+                patch.object(pilot.Device, 'exists', return_value=True) as installed, \
+                patch.object(pilot.Device, 'read', side_effect=lambda key: files.get(key, b'')):
+            device = pilot.Device(False, 'emulator-5500', contents)
+            call.reset_mock()
+            def blocked():
+                with self.assertRaises((RuntimeError, pilot.Failure)):
+                    device.cleanup(self.folder)
+                call.assert_not_called()
+            blocked()
+            self.save('verify-9.json', accepted)
+            for ext in ('.fail', '.extra', '.retry-revocations'):
+                files[name + ext] = b'errore'
+                blocked()
+                del files[name + ext]
+            for bad in (dict(accepted, order='X'), dict(accepted, visible=False), dict(accepted, counts=[]),
+                        dict(accepted, scope=1), dict(accepted, counts=[True, *pilot.ACCEPTED[1:]]),
+                        dict(accepted, counts=[float(pilot.ACCEPTED[0]), *pilot.ACCEPTED[1:]])):
+                self.save('verify-10.json', bad)
+                blocked()
+            self.save('verify-10.json', accepted)
+            self.save('revocation-pending.json', {})
+            blocked()
+            (self.folder / 'revocation-pending.json').unlink()
+            self.save('inputs.json', {'manifest': 'altro'})
+            blocked()
+            self.save('inputs.json', inputs)
+            for key, value in markers.items():
+                for invalid in (b'', b'{', b'null'):
+                    files[name + '.' + key] = invalid
+                    blocked()
+                files[name + '.' + key] = json.dumps(value).encode()
+            for key, invalid in [('commit', dict(markers['commit'], id='OTHER')),
+                                 ('commit', dict(markers['commit'], attempts=True)),
+                                 ('commit', dict(markers['commit'], elapsedMs=530)),
+                                 ('before', dict(pid=1, params={'p_quote_id': 'other'})),
+                                 ('killed', dict(pid=1, upperBoundMs=531)),
+                                 ('offline', dict(pid=1)), ('offline', dict(pid=2.0))]:
+                files[name + '.' + key] = json.dumps(invalid).encode()
+                blocked()
+                files[name + '.' + key] = json.dumps(markers[key]).encode()
+            self.save('restart.json', dict(first=3, second=2, upperBoundMs=530))
+            blocked()
+            self.save('restart.json', dict(first=1, second=2, upperBoundMs=530))
+            installed.side_effect = [True, False, False, False]
+            device.cleanup(self.folder)
+            device.cleanup(self.folder)
+            call.assert_called_once_with('uninstall', pilot.APP)
+
+    def test_cleanup_without_restart_requires_its_native_order(self):
+        for scenario in ('before', 'double', 'timeout'):
+            with self.subTest(scenario=scenario), patch.object(pilot.Device, 'call', return_value=b'CMC054TEST') as call, \
+                    patch.object(pilot.Device, 'exists', return_value=True) as installed:
+                m = self.example_manifest()
+                name = m['namespace'].replace('-cut-ios', '-' + scenario + '-android')
+                m.update(namespace=name, case=scenario, shop=name+'-s', secondShop=name+'-t')
+                contents = json.dumps(m).encode()
+                device = pilot.Device(False, 'emulator-5500', contents)
+                call.reset_mock()
+                order, quote = str(uuid.uuid4()), str(uuid.uuid4())
+                inputs = {'manifest': pilot.hashlib.sha256(contents).hexdigest()}
+                self.save('inputs.json', inputs)
+                self.save('bundle.json', {'inputs': inputs, 'sha256': 'a' * 64})
+                self.save('journey.json', dict(order=order, quote=quote, namespace=name))
+                for stage in ('baseline', 'start', 'before', 'commit', 'end', 'verify-1'):
+                    counts = (pilot.QUOTED if stage == 'before' else
+                              pilot.BASELINE if stage in ('baseline', 'start') else pilot.ACCEPTED)
+                    self.save(stage+'.json', dict(visible=True, scope=True, counts=counts,
+                                                  order=order if counts == pilot.ACCEPTED else None))
+                before = dict(pid=42, params=dict(p_quote_id=quote))
+                commit = dict(pid=42, id=order, attempts=2 if scenario == 'before' else 1, elapsedMs=18)
+                files = {pilot.INPUT: contents, name+'.pass': b'{"pid":42}',
+                         name+'.before': json.dumps(before).encode(), name+'.commit': json.dumps(commit).encode()}
+                with patch.object(device, 'read', side_effect=lambda key: files.get(key, b'')):
+                    for suffix, bad in [('.commit', dict(commit, id='other')), ('.commit', dict(commit, pid=40)),
+                                        ('.before', dict(before, params=dict(p_quote_id='other'))),
+                                        ('.before', dict(before, pid=41)), ('.commit', dict(commit, attempts=3))]:
+                        original = files[name + suffix]
+                        files[name + suffix] = json.dumps(bad).encode()
+                        with self.assertRaises((RuntimeError, pilot.Failure)):
+                            device.cleanup(self.folder)
+                        call.assert_not_called()
+                        files[name + suffix] = original
+                    installed.side_effect = [True, False]
+                    device.cleanup(self.folder)
+                    call.assert_called_once_with('uninstall', pilot.APP)
+
+    def test_restart_barriers_are_bound_to_the_two_processes(self):
+        check_markers = pilot.Device.check_order_markers
+        for scenario in ('cut', 'delivery'):
+            with self.subTest(scenario=scenario), patch.object(pilot, 'Device', autospec=True) as factory, \
+                    patch.object(pilot, 'observe') as observe, patch.object(pilot.time, 'monotonic', side_effect=[8] * 16):
+                folder = self.folder / scenario
+                folder.mkdir()
+                device = factory.return_value
+                m = dict(case=scenario, namespace='example')
+                order, quote = str(uuid.uuid4()), str(uuid.uuid4())
+                method = 'cash_on_delivery' if scenario == 'delivery' else 'pay_at_pickup'
+                files = {
+                    'example.before': json.dumps(dict(pid=12, params=dict(
+                        p_quote_id=quote, p_payment_method=method))).encode(),
+                    'example.commit': json.dumps(dict(pid=12, id=order, attempts=1, elapsedMs=23)).encode(),
+                    'example.offline': b'{"pid":21}',
+                    'example.pass': b'{"pid":21}',
+                }
+                device.start.side_effect = [12, 21]
+                device.read.side_effect = lambda name: files.get(name, b'')
+                device.write.side_effect = files.__setitem__
+                with contextlib.redirect_stdout(io.StringIO()):
+                    pilot.exercise(device, folder, m, 'fixture')
+                device.stop.assert_called_once_with(12)
+                self.assertEqual([x.args[3] for x in observe.call_args_list], ['before', 'commit', 'offline', 'end'])
+                restart = pilot.read_restart(folder)
+                self.assertEqual(restart, dict(first=12, second=21, upperBoundMs=25))
+                journey = pilot.private(folder / 'journey.json')
+                check_markers(device, m, 21, folder, journey)
+                self.assertEqual(journey, dict(order=order, quote=quote, namespace='example'))
 
     def test_preflight_binds_both_receipts_to_the_target_and_frozen_bytes(self):
         cfg = {"APP_ENV": "staging", "SUPABASE_URL": f"https://{pilot.PROJECT}.supabase.co"}
@@ -230,7 +407,8 @@ class PilotTest(unittest.TestCase):
 
     @staticmethod
     def example_manifest():
-        name = "cmc054r-20261227000000-cut-ios"
+        now = dt.datetime.now(dt.timezone.utc)
+        name = f"cmc054r-{now:%Y%m%d%H%M%S}-cut-ios"
         ids = {k: str(uuid.uuid4()) for k in ("shopId", "owner", "ownerB", "slot", "publication", "promotion", "pickup")}
         end = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=20)
         return dict(ids, namespace=name, shop=name + "-s", secondShop=name + "-t", case="cut",
@@ -394,9 +572,12 @@ class PilotTest(unittest.TestCase):
             with self.assertRaises(pilot.Failure):
                 pilot.verify_receipts(self.folder, manifest)
             self.save(stage + ".json", {"order": "O", "visible": True, "scope": True, "counts": pilot.ACCEPTED})
-        self.save("restart.json", {"first": 1, "second": 1, "upperBoundMs": 4510})
-        with self.assertRaises(pilot.Failure):
-            pilot.verify_receipts(self.folder, manifest)
+        for first, second, bound in [(1, 1, 4510), (0, 2, 4510), (-1, 2, 4510),
+                                     (True, 2, 4510), (1, 2.0, 4510), (1, 2, True),
+                                     (1, 2, 0), (1, 2, 10000), (1, 2, 30.5)]:
+            self.save("restart.json", dict(first=first, second=second, upperBoundMs=bound))
+            with self.subTest(first=first, second=second, bound=bound), self.assertRaises(pilot.Failure):
+                pilot.verify_receipts(self.folder, manifest)
 
 
 if __name__ == "__main__":

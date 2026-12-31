@@ -46,18 +46,42 @@ void main() {
         Map<String, dynamic> input, {
         String platform = 'ios',
         String? digest,
+        String expectedShop = shop,
       }) => validateStagingOrder(
         input,
         digest:
             digest ?? sha256.convert(utf8.encode(jsonEncode(input))).toString(),
         platform: platform,
-        shop: shop,
+        shop: expectedShop,
         now: now,
       );
       verify(data);
+      verify({...data, 'query': 'a' * 80});
+      verify({...data, 'query': '🍎' * 40});
+      for (final stamp in [
+        '20261225000000',
+        '20261227030000',
+        '20260230000000',
+        '20261226230100',
+      ]) {
+        final name = 'cmc054r-$stamp-cut-ios';
+        expect(
+          () => verify({
+            ...data,
+            'namespace': name,
+            'shop': '$name-s',
+            'secondShop': '$name-t',
+          }, expectedShop: '$name-s'),
+          throwsStateError,
+        );
+      }
       expect(() => verify(data, platform: 'android'), throwsStateError);
       expect(() => verify(data, digest: 'estraneo'), throwsStateError);
       for (final changed in [
+        {'query': 'a' * 80 + ' '},
+        {'query': '🍎' * 41},
+        {'query': ' \ufeff '},
+        {'query': null},
         {'ownerB': data['owner']},
         {'project': 'altro'},
         {'shop': 'altro'},

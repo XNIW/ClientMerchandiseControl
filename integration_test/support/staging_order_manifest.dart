@@ -3,6 +3,33 @@ import 'dart:convert';
 import 'package:client_merchandise_control/core/config/release_config_attestation.dart';
 import 'package:crypto/crypto.dart';
 
+// DateTime.parse normalizza anche date impossibili. Rifiuta qualunque
+// componente normalizzata e richiedi una finestra UTC legata al namespace.
+bool _validWindow(String name, Object? expiresAt, DateTime now) {
+  if (expiresAt is! String ||
+      !RegExp(
+        r'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)$',
+      ).hasMatch(expiresAt)) {
+    return false;
+  }
+  final stamp = name.split('-')[1];
+  final start = DateTime.tryParse(
+    '${stamp.substring(0, 8)}T${stamp.substring(8)}Z',
+  );
+  final until = DateTime.tryParse(expiresAt);
+  return start != null &&
+      until != null &&
+      start
+              .toIso8601String()
+              .substring(0, 19)
+              .replaceAll(RegExp('[-:T]'), '') ==
+          stamp &&
+      until.toIso8601String().substring(0, 19) == expiresAt.substring(0, 19) &&
+      !start.isAfter(now) &&
+      until.isAfter(now) &&
+      !until.isAfter(start.add(const Duration(hours: 1)));
+}
+
 /// Solo metadati sintetici. Nessuna sessione, chiave o credenziale nel file.
 void validateStagingOrder(
   Map<String, dynamic> data, {
@@ -45,7 +72,6 @@ void validateStagingOrder(
     if (delivery) ...['zone', 'address'] else 'pickup',
   ];
   final uuid = RegExp(r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$');
-  final expires = DateTime.tryParse(data['expiresAt'].toString());
   if (data.length != fields.length ||
       !fields.containsAll(data.keys) ||
       digest != sha256.convert(utf8.encode(jsonEncode(data))).toString() ||
@@ -76,10 +102,7 @@ void validateStagingOrder(
       data['unitPrice'] * 2 != data['subtotal'] ||
       (data['expectedTotal'] as int) < (data['subtotal'] as int) ||
       (!delivery && data['expectedTotal'] != data['subtotal']) ||
-      expires == null ||
-      !expires.isUtc ||
-      !expires.isAfter(now) ||
-      expires.isAfter(now.add(const Duration(hours: 1)))) {
+      !_validWindow(name, data['expiresAt'], now)) {
     throw StateError('Manifest TEST non valido o scaduto');
   }
 }

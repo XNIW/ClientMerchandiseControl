@@ -1,5 +1,12 @@
 # AI worklog
 
+## 2026-12-31 — TASK-054, conservazione del pilota
+
+Il runner conserva l’installazione quando non coincidono ricevute, marker
+nativi, ordine e preventivo. Il manifest richiede una finestra UTC coerente
+anche sul dispositivo. [Prove R13–R14 e blocchi TEST](TASKS/EVIDENCE/TASK-054/residuals.md#pilota-del-31-dicembre).
+Re-review tecnica favorevole, review integrata ancora bloccata.
+
 ## 2026-12-31 — TASK-054, disponibilità del ritiro
 
 Riprodotti punti senza posti e fasce sostituite. Corretti la scelta, la

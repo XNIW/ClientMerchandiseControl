@@ -1,5 +1,12 @@
 # AI worklog
 
+## 2026-12-31 — TASK-054, disponibilità del ritiro
+
+Riprodotti punti senza posti e fasce sostituite. Corretti la scelta, la
+riconferma e i riepiloghi di Home e carrello. [Prove e riesame](TASKS/EVIDENCE/TASK-054/controllo-2026-12-31.md).
+La sessione Admin disponibile non è abilitata al negozio di prova.
+REVIEW / BLOCKED. Nessuna modifica a dati o schema condivisi.
+
 ## 2026-12-30 — TASK-054, disponibilità al checkout
 
 Riprodotti due esiti del preventivo v2 con Supabase locale. Corretta la

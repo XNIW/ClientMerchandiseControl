@@ -86,7 +86,7 @@ CustomerDeliveryContext checkoutTestDeliveryContext({
 );
 
 CustomerDeliveryContext checkoutTestPickupContext({
-  String owner = checkoutTestOwner,
+  String? owner = checkoutTestOwner,
 }) => CustomerDeliveryContext(
   ownerUserId: owner,
   shopSlug: 'storefront-test',
@@ -160,6 +160,19 @@ final class TestDeliveryContextController extends DeliveryContextController {
   @override
   Future<void> refresh() async {}
 }
+
+StorefrontFulfillmentOptions checkoutRescheduledPickupOptions() =>
+    checkoutTestOptions(
+      pickupSlot: CheckoutFulfillmentSlot(
+        id: checkoutTestPickupSlot,
+        mode: CheckoutFulfillmentMode.pickup,
+        pickupPointId: checkoutTestPoint,
+        deliveryZoneId: null,
+        label: 'Retiro',
+        startsAt: checkoutTestNow.add(const Duration(hours: 4)),
+        endsAt: checkoutTestNow.add(const Duration(hours: 5)),
+      ),
+    );
 
 StorefrontFulfillmentOptions checkoutTestOptions({
   bool withReservationSlot = false,

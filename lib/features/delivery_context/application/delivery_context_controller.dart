@@ -20,6 +20,7 @@ final class DeliveryContextState {
     this.failure,
     this.isMutating = false,
     this.isFromCache = false,
+    this.pickupWindowChanged = false,
   });
 
   final DeliveryContextViewStatus status;
@@ -28,6 +29,33 @@ final class DeliveryContextState {
   final DeliveryContextFailureKind? failure;
   final bool isMutating;
   final bool isFromCache;
+  final bool pickupWindowChanged;
+
+  bool get isWindowUnavailable =>
+      pickupWindowChanged || context?.isEarliestSlotExpired == true;
+
+  // Una rilettura della stessa selezione aggiorna l'ora del server, ma non
+  // ricontrolla la capacità. Soltanto le opzioni possono riconfermarla.
+  bool _keepWarningFor(
+    CustomerDeliveryContext? other, {
+    String? verifiedOwner,
+  }) {
+    final current = context;
+    return pickupWindowChanged &&
+        current != null &&
+        other != null &&
+        other.mode == CustomerDeliveryMode.pickup &&
+        // La select omette il titolare. La read è già vincolata allo stesso
+        // account da _matchesScope e al tentativo corrente da _current.
+        (other.ownerUserId ?? verifiedOwner) ==
+            (current.ownerUserId ?? verifiedOwner) &&
+        other.shopSlug == current.shopSlug &&
+        other.pickupPointId == current.pickupPointId &&
+        other.version == current.version &&
+        other.selectedAt == current.selectedAt &&
+        other.earliestSlotStartsAt == current.earliestSlotStartsAt &&
+        other.earliestSlotEndsAt == current.earliestSlotEndsAt;
+  }
 
   DeliveryContextState copyWith({
     DeliveryContextViewStatus? status,
@@ -37,6 +65,7 @@ final class DeliveryContextState {
     bool clearFailure = false,
     bool? isMutating,
     bool? isFromCache,
+    bool? pickupWindowChanged,
   }) {
     return DeliveryContextState(
       status: status ?? this.status,
@@ -45,6 +74,9 @@ final class DeliveryContextState {
       failure: clearFailure ? null : failure ?? this.failure,
       isMutating: isMutating ?? this.isMutating,
       isFromCache: isFromCache ?? this.isFromCache,
+      pickupWindowChanged:
+          !clearContext &&
+          (pickupWindowChanged ?? _keepWarningFor(context ?? this.context)),
     );
   }
 }
@@ -110,6 +142,17 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
       status: DeliveryContextViewStatus.loading,
       authenticated: true,
     );
+  }
+
+  void notePickupWindow(
+    CustomerDeliveryContext selected, {
+    required bool changed,
+  }) {
+    if (!identical(selected, state.context) ||
+        state.pickupWindowChanged == changed) {
+      return;
+    }
+    state = state.copyWith(pickupWindowChanged: changed);
   }
 
   Future<void> refresh() {
@@ -237,6 +280,10 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
         status: DeliveryContextViewStatus.ready,
         authenticated: true,
         context: remote,
+        pickupWindowChanged: state._keepWarningFor(
+          remote,
+          verifiedOwner: owner,
+        ),
         isMutating: state.isMutating,
       );
     } on DeliveryContextRepositoryException catch (error) {
@@ -252,6 +299,7 @@ class DeliveryContextController extends Notifier<DeliveryContextState> {
             : DeliveryContextViewStatus.failure,
         authenticated: true,
         context: cached,
+        pickupWindowChanged: state._keepWarningFor(cached),
         failure: error.kind,
         isFromCache: cached != null,
         isMutating: mayUseCache && state.isMutating,

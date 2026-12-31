@@ -189,6 +189,9 @@ class _CartBody extends ConsumerWidget {
                   if (state.isAuthenticated)
                     const _OrderRecovery(pendingOnly: true),
                   _CartContextHeader(
+                    windowUnavailable: ref
+                        .watch(cartDeliveryContextStateProvider)
+                        .isWindowUnavailable,
                     contextValue: ref
                         .watch(cartDeliveryContextStateProvider)
                         .context,
@@ -348,12 +351,14 @@ class _EmptyCartContent extends StatelessWidget {
 
 class _CartContextHeader extends StatelessWidget {
   const _CartContextHeader({
+    required this.windowUnavailable,
     required this.contextValue,
     required this.address,
     required this.settings,
     required this.onClear,
   });
 
+  final bool windowUnavailable;
   final CustomerDeliveryContext? contextValue;
   final CustomerAddress? address;
   final StorefrontSettings? settings;
@@ -385,7 +390,9 @@ class _CartContextHeader extends StatelessWidget {
     final fee = pickup ? 0 : contextValue?.estimatedFeeClp;
     final slotStart = contextValue?.earliestSlotStartsAt;
     final slotEnd = contextValue?.earliestSlotEndsAt;
-    final detail = slotStart == null || slotEnd == null
+    final detail = windowUnavailable
+        ? l10n.checkoutSlotUnavailableError
+        : slotStart == null || slotEnd == null
         ? status
         : '$status · '
               '${ShopDateTimeFormatter.window(context, slotStart, slotEnd, timeZone: settings?.shopSlug == contextValue?.shopSlug ? settings?.timeZone : null)}'
@@ -420,7 +427,11 @@ class _CartContextHeader extends StatelessWidget {
                   const SizedBox(height: AppSpacing.xs),
                   Text(
                     destination ??
-                        (modes.isEmpty
+                        (pickup
+                            ? l10n.checkoutPickupPointTitle
+                            : contextValue != null
+                            ? l10n.deliveryContextTitle
+                            : modes.isEmpty
                             ? l10n.homeStoreContextFallback
                             : modes.join(' · ')),
                   ),

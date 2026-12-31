@@ -14,6 +14,7 @@ import 'package:client_merchandise_control/features/checkout/domain/checkout_rep
 import 'package:client_merchandise_control/features/customer_notifications/application/customer_notification_providers.dart';
 import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_controller.dart';
 import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_providers.dart';
+import 'package:client_merchandise_control/features/delivery_context/domain/delivery_context_models.dart';
 import 'package:client_merchandise_control/features/delivery_context/domain/delivery_context_repository.dart';
 import 'package:client_merchandise_control/features/orders/domain/customer_order_models.dart';
 import 'package:client_merchandise_control/features/reservations/application/reservation_hold_providers.dart';
@@ -65,6 +66,154 @@ void registerPurchaseTests({PurchaseRestart? restart}) {
     setUpAll(loadClientHostVisualFonts);
   }
   if (restart == null) {
+    Future<({ProviderContainer container, RouteFixtureAuthRepository auth})>
+    openHome(WidgetTester tester, Task054VisualFixtures fixture) {
+      final transport = Task054StorefrontRpcFixture(
+        Task054StorefrontState.empty,
+      );
+      return openCustomerSessionRoute(
+        tester,
+        location: AppRoutes.homeLocation,
+        locale: const Locale('es', 'CL'),
+        overrides: [
+          backendReadinessRepositoryProvider.overrideWithValue(
+            const Task054ReadyRepository(),
+          ),
+          storefrontRpcInvokerProvider.overrideWithValue(transport.call),
+          customerNotificationRepositoryProvider.overrideWithValue(
+            fixture.inbox,
+          ),
+          customerNotificationCacheProvider.overrideWithValue(
+            fixture.notificationCache,
+          ),
+          customerCartRepositoryProvider.overrideWithValue(Remote([])),
+          guestCartStoreProvider.overrideWithValue(Guest()),
+          checkoutDraftStoreProvider.overrideWithValue(
+            MemoryCheckoutDraftStore(),
+          ),
+          checkoutRepositoryProvider.overrideWithValue(fixture.checkout),
+          deliveryContextRepositoryProvider.overrideWithValue(fixture.delivery),
+          deliveryContextCacheProvider.overrideWithValue(fixture.deliveryCache),
+        ],
+      );
+    }
+
+    testWidgets(
+      'Home espone il rifiuto della destinazione senza promettere consegna',
+      (tester) async {
+        final fixture = Task054VisualFixtures();
+        final session = await openHome(tester, fixture);
+        await tester.pumpAndSettle();
+        final card = find.byKey(const ValueKey('home-store-context'));
+        final l10n = AppLocalizations.of(tester.element(card));
+        for (final entry in {
+          DeliveryServiceabilityStatus.temporarilyUnavailable:
+              l10n.deliveryContextTemporarilyUnavailable,
+          DeliveryServiceabilityStatus.unsupported:
+              l10n.deliveryContextUnsupported,
+          DeliveryServiceabilityStatus.invalid: l10n.deliveryContextInvalid,
+        }.entries) {
+          final pickup =
+              entry.key == DeliveryServiceabilityStatus.temporarilyUnavailable;
+          fixture.delivery.selected = CustomerDeliveryContext(
+            ownerUserId: routeFixtureOwnerA,
+            shopSlug: 'storefront-test',
+            mode: pickup
+                ? CustomerDeliveryMode.pickup
+                : CustomerDeliveryMode.delivery,
+            addressId: pickup ? null : checkoutTestAddress,
+            pickupPointId: pickup ? checkoutTestPoint : null,
+            pickupPointName: null,
+            serviceabilityStatus: entry.key,
+            deliveryZoneId: null,
+            deliveryZoneName: null,
+            estimatedFeeClp: pickup ? 0 : null,
+            earliestSlotStartsAt: null,
+            earliestSlotEndsAt: null,
+            version: entry.key.index + 1,
+            selectedAt: checkoutTestNow,
+            serverTime: checkoutTestNow,
+          );
+          await session.container
+              .read(deliveryContextControllerProvider.notifier)
+              .refresh();
+          await tester.pumpAndSettle();
+          expect(
+            find.descendant(of: card, matching: find.text(entry.value)),
+            findsOneWidget,
+          );
+          final label = tester.getSemantics(card).label;
+          expect(label, contains(entry.value));
+          expect(label, isNot(contains(l10n.homeStoreContextFallback)));
+        }
+        // Una rilettura può aggiornare serverTime lasciando la vecchia fascia.
+        fixture.delivery.selected = CustomerDeliveryContext(
+          ownerUserId: routeFixtureOwnerA,
+          shopSlug: 'storefront-test',
+          mode: CustomerDeliveryMode.pickup,
+          addressId: null,
+          pickupPointId: checkoutTestPoint,
+          pickupPointName: 'Tienda Centro',
+          serviceabilityStatus: DeliveryServiceabilityStatus.serviceable,
+          deliveryZoneId: null,
+          deliveryZoneName: null,
+          estimatedFeeClp: 0,
+          earliestSlotStartsAt: checkoutTestNow.subtract(
+            const Duration(hours: 1),
+          ),
+          earliestSlotEndsAt: checkoutTestNow,
+          version: 5,
+          selectedAt: checkoutTestNow.subtract(const Duration(days: 1)),
+          serverTime: checkoutTestNow,
+        );
+        await session.container
+            .read(deliveryContextControllerProvider.notifier)
+            .refresh();
+        await tester.pumpAndSettle();
+        expect(
+          tester.getSemantics(card).label,
+          contains(l10n.checkoutSlotUnavailableError),
+        );
+      },
+    );
+    testWidgets('Home ricorda la fascia smentita al ritorno dal ritiro', (
+      tester,
+    ) async {
+      final fixture = Task054VisualFixtures(state: Task054VisualState.loaded);
+      final selected = checkoutTestPickupContext(owner: routeFixtureOwnerA);
+      // La select restituisce la scelta, la read aggiunge anche il titolare.
+      fixture.delivery.selected = checkoutTestPickupContext(owner: null);
+      fixture.checkout.options = checkoutRescheduledPickupOptions();
+      final session = await openHome(tester, fixture);
+      await tester.pumpAndSettle();
+      final card = find.byKey(const ValueKey('home-store-context'));
+      final l10n = AppLocalizations.of(tester.element(card));
+      final warning = l10n.checkoutSlotUnavailableError;
+      expect(fixture.checkout.loadOptionsCalls, 0);
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(find.text(warning), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(card).label, contains(warning));
+      fixture.delivery.selected = selected;
+      await session.container
+          .read(deliveryContextControllerProvider.notifier)
+          .refresh();
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(card).label, contains(warning));
+      expect(fixture.checkout.loadOptionsCalls, 1);
+      fixture.checkout.options = checkoutTestOptions();
+      await tester.tap(card);
+      await tester.pumpAndSettle();
+      expect(find.text(warning), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(tester.getSemantics(card).label, isNot(contains(warning)));
+      expect(fixture.checkout.loadOptionsCalls, 2);
+      expect(fixture.delivery.selected, same(selected));
+    });
+
     testWidgets(
       'Home non ripropone ritiro o indirizzo predefinito dopo A-B-A',
       (tester) async {
@@ -72,37 +221,7 @@ void registerPurchaseTests({PurchaseRestart? restart}) {
         fixture.delivery.selected = checkoutTestPickupContext(
           owner: routeFixtureOwnerA,
         );
-        final transport = Task054StorefrontRpcFixture(
-          Task054StorefrontState.empty,
-        );
-        final session = await openCustomerSessionRoute(
-          tester,
-          location: AppRoutes.homeLocation,
-          locale: const Locale('es', 'CL'),
-          overrides: [
-            backendReadinessRepositoryProvider.overrideWithValue(
-              const Task054ReadyRepository(),
-            ),
-            storefrontRpcInvokerProvider.overrideWithValue(transport.call),
-            customerNotificationRepositoryProvider.overrideWithValue(
-              fixture.inbox,
-            ),
-            customerNotificationCacheProvider.overrideWithValue(
-              fixture.notificationCache,
-            ),
-            customerCartRepositoryProvider.overrideWithValue(Remote([])),
-            guestCartStoreProvider.overrideWithValue(Guest()),
-            checkoutDraftStoreProvider.overrideWithValue(
-              MemoryCheckoutDraftStore(),
-            ),
-            deliveryContextRepositoryProvider.overrideWithValue(
-              fixture.delivery,
-            ),
-            deliveryContextCacheProvider.overrideWithValue(
-              fixture.deliveryCache,
-            ),
-          ],
-        );
+        final session = await openHome(tester, fixture);
         await tester.pumpAndSettle();
         final card = find.byKey(const ValueKey('home-store-context'));
         final l10n = AppLocalizations.of(tester.element(card));

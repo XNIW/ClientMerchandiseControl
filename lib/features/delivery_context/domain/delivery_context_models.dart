@@ -42,6 +42,11 @@ final class CustomerDeliveryContext {
   final DateTime selectedAt;
   final DateTime serverTime;
 
+  // La lettura aggiorna serverTime, ma conserva la prima fascia della
+  // selezione. Il checkout può proporne altre per la stessa destinazione.
+  bool get isEarliestSlotExpired =>
+      earliestSlotEndsAt != null && !earliestSlotEndsAt!.isAfter(serverTime);
+
   bool get isCheckoutReady =>
       serviceabilityStatus == DeliveryServiceabilityStatus.serviceable &&
       earliestSlotStartsAt != null &&

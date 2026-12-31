@@ -10,6 +10,7 @@ import 'package:client_merchandise_control/features/cart/application/cart_state.
 import 'package:client_merchandise_control/features/checkout/application/checkout_controller.dart';
 import 'package:client_merchandise_control/features/checkout/application/checkout_providers.dart';
 import 'package:client_merchandise_control/features/checkout/domain/checkout_failure.dart';
+import 'package:client_merchandise_control/features/checkout/domain/checkout_models.dart';
 import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_controller.dart';
 import 'package:client_merchandise_control/features/delivery_context/application/delivery_context_providers.dart';
 import 'package:client_merchandise_control/features/delivery_context/domain/delivery_address_ports.dart';
@@ -291,6 +292,224 @@ void registerDeliveryChoiceTests() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('ritiro senza punti si aggiorna senza lasciare la schermata', (
+    tester,
+  ) async {
+    final fixture = Task054VisualFixtures(authenticated: false);
+    final regular = fixture.checkout.options;
+    fixture.checkout.options = StorefrontFulfillmentOptions(
+      status: regular.status,
+      shopSlug: regular.shopSlug,
+      currencyCode: regular.currencyCode,
+      timeZone: regular.timeZone,
+      modes: [
+        for (final option in regular.modes)
+          CheckoutModeOption(mode: option.mode, enabled: false),
+      ],
+      pickupPoints: const [],
+      deliveryZones: const [],
+      slots: const [],
+      serverTime: regular.serverTime,
+    );
+    await _pumpAddressApp(tester, fixture);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(DeliveryContextScreen)),
+    );
+    await tester.tap(find.text(l10n.deliveryContextPickup));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(l10n.deliveryContextTemporarilyUnavailable),
+      findsOneWidget,
+    );
+    expect(find.text(l10n.deliveryContextPickupLoadFailed), findsNothing);
+    expect(find.text(l10n.deliveryContextSelect), findsNothing);
+    fixture.checkout.options = regular;
+    await tester.tap(find.text(l10n.checkoutRefreshSlots));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.deliveryContextSelect), findsOneWidget);
+    expect(fixture.checkout.loadOptionsCalls, 2);
+    expect(fixture.delivery.selected, isNull);
+  });
+
+  testWidgets('ritiro verifica le fasce arrivate prima del contesto', (
+    tester,
+  ) async {
+    final fixture = Task054VisualFixtures();
+    fixture.delivery.state = Task054VisualState.loading;
+    fixture.checkout.options = checkoutRescheduledPickupOptions();
+    await _pumpAddressApp(tester, fixture);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(DeliveryContextScreen)),
+    );
+    await tester.tap(find.text(l10n.deliveryContextPickup));
+    await tester.pumpAndSettle();
+    expect(fixture.checkout.loadOptionsCalls, 1);
+    expect(find.text(l10n.deliveryContextSelect), findsOneWidget);
+    fixture.delivery.pending.complete(
+      checkoutTestPickupContext(owner: testCustomerSubject),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.checkoutSlotUnavailableError), findsOneWidget);
+    expect(find.text(l10n.deliveryContextSelected), findsNothing);
+    expect(fixture.checkout.loadOptionsCalls, 1);
+  });
+
+  testWidgets('ritiro salvato non promette una fascia sostituita', (
+    tester,
+  ) async {
+    final fixture = Task054VisualFixtures();
+    final selected = checkoutTestPickupContext(owner: testCustomerSubject);
+    fixture.delivery.selected = selected;
+    fixture.checkout.options = checkoutRescheduledPickupOptions();
+    await _pumpAddressApp(tester, fixture);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(DeliveryContextScreen)),
+    );
+    expect(find.text(l10n.checkoutSlotUnavailableError), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_outline), findsNothing);
+    expect(find.text(l10n.deliveryContextSelected), findsNothing);
+    expect(find.text(l10n.deliveryContextSelect), findsOneWidget);
+    fixture.checkout.optionsError = const CheckoutRepositoryException(
+      CheckoutFailureKind.offline,
+    );
+    final refresh = find.text(l10n.checkoutRefreshSlots);
+    await tester.ensureVisible(refresh);
+    await tester.pumpAndSettle();
+    await tester.tap(refresh);
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.deliveryContextPickupLoadFailed), findsOneWidget);
+    expect(find.text(l10n.checkoutSlotUnavailableError), findsOneWidget);
+    expect(fixture.delivery.selected, same(selected));
+  });
+
+  testWidgets('ritiro da riconfermare quando ritorna disponibile', (
+    tester,
+  ) async {
+    final fixture = Task054VisualFixtures();
+    fixture.delivery.selected = CustomerDeliveryContext(
+      ownerUserId: testCustomerSubject,
+      shopSlug: 'storefront-test',
+      mode: CustomerDeliveryMode.pickup,
+      addressId: null,
+      pickupPointId: checkoutTestPoint,
+      pickupPointName: 'Tienda Centro',
+      serviceabilityStatus: DeliveryServiceabilityStatus.temporarilyUnavailable,
+      deliveryZoneId: null,
+      deliveryZoneName: null,
+      estimatedFeeClp: 0,
+      earliestSlotStartsAt: null,
+      earliestSlotEndsAt: null,
+      version: 3,
+      selectedAt: checkoutTestNow,
+      serverTime: checkoutTestNow,
+    );
+    await _pumpAddressApp(tester, fixture);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(DeliveryContextScreen)),
+    );
+    expect(find.text(l10n.deliveryContextSelect), findsOneWidget);
+    expect(find.text(l10n.deliveryContextSelected), findsNothing);
+  });
+
+  testWidgets('ritiro conserva il punto valido finché torna capienza', (
+    tester,
+  ) async {
+    const other = CheckoutPickupPoint(
+      id: '51000000-0000-4000-8000-000000000002',
+      name: 'Tienda Norte',
+      addressLine1: 'Avenida Dos 12',
+      addressLine2: null,
+      commune: 'Santiago',
+      region: 'Metropolitana',
+      instructions: null,
+    );
+    final fixture = Task054VisualFixtures();
+    final regular = checkoutTestOptions(withReservationSlot: true);
+    // Centro ha soltanto una prenotazione. Norte ha un ritiro già in corso.
+    fixture.checkout.options = StorefrontFulfillmentOptions(
+      status: regular.status,
+      shopSlug: regular.shopSlug,
+      currencyCode: regular.currencyCode,
+      timeZone: regular.timeZone,
+      modes: regular.modes,
+      pickupPoints: [...regular.pickupPoints, other],
+      deliveryZones: regular.deliveryZones,
+      serverTime: regular.serverTime,
+      slots: [
+        ...regular.slots.where(
+          (slot) => slot.mode != CheckoutFulfillmentMode.pickup,
+        ),
+        CheckoutFulfillmentSlot(
+          id: checkoutTestPickupSlot,
+          mode: CheckoutFulfillmentMode.pickup,
+          pickupPointId: other.id,
+          deliveryZoneId: null,
+          label: 'Norte',
+          startsAt: checkoutTestNow.subtract(const Duration(minutes: 10)),
+          endsAt: checkoutTestNow.add(const Duration(hours: 1)),
+        ),
+      ],
+    );
+    await _pumpAddressApp(tester, fixture);
+    final l10n = AppLocalizations.of(
+      tester.element(find.byType(DeliveryContextScreen)),
+    );
+    await tester.tap(find.text(l10n.deliveryContextPickup));
+    await tester.pumpAndSettle();
+    Future<void> tap(Finder target) async {
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+
+    Finder inCard(String name, String label) => find.descendant(
+      of: find.ancestor(of: find.text(name), matching: find.byType(Card)),
+      matching: find.text(label),
+    );
+    await tap(inCard(other.name, l10n.deliveryContextSelect));
+    final selected = fixture.delivery.selected;
+    expect(selected?.pickupPointId, other.id);
+    expect(inCard('Tienda Centro', l10n.deliveryContextSelect), findsNothing);
+    expect(
+      inCard('Tienda Centro', l10n.deliveryContextTemporarilyUnavailable),
+      findsOneWidget,
+    );
+    fixture.checkout.options = StorefrontFulfillmentOptions(
+      status: regular.status,
+      shopSlug: regular.shopSlug,
+      currencyCode: regular.currencyCode,
+      timeZone: regular.timeZone,
+      modes: regular.modes,
+      pickupPoints: [...regular.pickupPoints, other],
+      deliveryZones: regular.deliveryZones,
+      serverTime: task054VisualNow.add(const Duration(seconds: 1)),
+      slots: [
+        CheckoutFulfillmentSlot(
+          id: checkoutTestPickupSlot,
+          mode: CheckoutFulfillmentMode.pickup,
+          pickupPointId: checkoutTestPoint,
+          deliveryZoneId: null,
+          label: 'Centro',
+          startsAt: task054VisualNow.add(const Duration(hours: 1)),
+          endsAt: task054VisualNow.add(const Duration(hours: 2)),
+        ),
+      ],
+    );
+    await tap(find.text(l10n.checkoutRefreshSlots));
+    expect(find.text(l10n.checkoutSlotUnavailableError), findsOneWidget);
+    expect(find.byIcon(Icons.check_circle_outline), findsNothing);
+    expect(
+      inCard(other.name, l10n.deliveryContextTemporarilyUnavailable),
+      findsOneWidget,
+    );
+    expect(fixture.checkout.loadOptionsCalls, 2);
+    expect(fixture.delivery.selected, same(selected));
+    await tap(inCard('Tienda Centro', l10n.deliveryContextSelect));
+    expect(fixture.delivery.selected?.pickupPointId, checkoutTestPoint);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'punti ritiro offline sono riprovabili e non bloccano la consegna',

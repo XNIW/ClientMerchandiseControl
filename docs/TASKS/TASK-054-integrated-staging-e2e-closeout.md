@@ -2709,3 +2709,17 @@ del blocco fino a nuova conferma. [Evidenza e limiti](EVIDENCE/TASK-054/controll
 Due riesami indipendenti APPROVED sul delta tecnico, inclusi persistenza
 del rifiuto, ripartenza della versione e validità di `selectedAt`. Nessun
 P0/P1/P2 residuo nel delta. Verifica integrata ancora bloccata dai gate TEST.
+
+## FIX R06–R07 del 31 dicembre — CODEX_FIX_BLOCKED_TO_RE_REVIEW
+
+Corretti i punti di ritiro senza fasce utilizzabili, la riconferma e gli
+orari superati in Home, nel selettore e nel carrello. L'avviso resta legato
+alla scelta corrente. Nessun cambio al protocollo del preventivo o al
+contratto Admin. [Prove e residui](EVIDENCE/TASK-054/controllo-2026-12-31.md).
+
+## Re-review R06–R07 del 31 dicembre — CODEX_REVIEW_BLOCKED
+
+Due riesami indipendenti APPROVED sul delta tecnico di nove file dopo
+le correzioni sul ritorno alla Home, la risposta tardiva del contesto e
+la rilettura con titolare esplicito. La review integrata resta bloccata
+dalle prove obbligatorie su TEST e sui dispositivi.

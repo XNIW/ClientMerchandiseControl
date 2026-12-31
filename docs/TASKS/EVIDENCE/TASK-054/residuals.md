@@ -1,5 +1,14 @@
 # TASK-054 — Registro unico dei residui operativi
 
+## Controllo del 31 dicembre
+
+[Selezione del ritiro e riscontro TEST](controllo-2026-12-31.md).
+R06–R07 corretti lato presentazione. Resta da vincolare lato Admin la
+fascia approvata. Il negozio guest richiede il titolare autorizzato per
+promozione, punto, zona e fasce. Servono ancora credenziale readonly,
+seconda lettura delle notifiche e decisioni distinte su provenienza,
+R07 e R20. Nessun pilota avviato.
+
 ## Controllo del 30 dicembre
 
 [Preflight, stato TEST e replica TASK-032](controllo-2026-12-30.md).

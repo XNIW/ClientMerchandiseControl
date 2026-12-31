@@ -37,6 +37,30 @@ final _pickupOptionsProvider =
           .loadOptions(shopSlug: shopSlug);
     });
 
+bool? _pickupWindowChanged(
+  CustomerDeliveryContext? selected,
+  StorefrontFulfillmentOptions? options,
+) {
+  if (selected == null ||
+      selected.mode != CustomerDeliveryMode.pickup ||
+      !selected.isCheckoutReady ||
+      options == null ||
+      options.status != FulfillmentOptionsStatus.ok ||
+      options.shopSlug != selected.shopSlug ||
+      options.serverTime.isBefore(selected.selectedAt)) {
+    return null;
+  }
+  return !options.isEnabled(CheckoutFulfillmentMode.pickup) ||
+      !options.slots.any(
+        (slot) =>
+            slot.mode == CheckoutFulfillmentMode.pickup &&
+            slot.pickupPointId == selected.pickupPointId &&
+            slot.endsAt.isAfter(options.serverTime) &&
+            slot.startsAt == selected.earliestSlotStartsAt &&
+            slot.endsAt == selected.earliestSlotEndsAt,
+      );
+}
+
 class DeliveryContextScreen extends ConsumerStatefulWidget {
   const DeliveryContextScreen({super.key});
 
@@ -89,9 +113,28 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
             homeControllerProvider.select((value) => value.data?.settings),
           )
         : null;
-    final options = _mode == CustomerDeliveryMode.pickup && selected != null
+    final options = selected?.mode == CustomerDeliveryMode.pickup
         ? ref.watch(_pickupOptionsProvider).asData?.value
         : null;
+    // Le opzioni possono precedere la lettura del contesto o viceversa.
+    // Confrontare entrambi i valori e conservare l'esito anche al ritorno.
+    final changed = _pickupWindowChanged(selected, options);
+    if (selected != null &&
+        changed != null &&
+        changed != state.pickupWindowChanged) {
+      scheduleMicrotask(() {
+        if (!mounted ||
+            !identical(
+              ref.read(_pickupOptionsProvider).asData?.value,
+              options,
+            )) {
+          return;
+        }
+        ref
+            .read(deliveryContextControllerProvider.notifier)
+            .notePickupWindow(selected, changed: changed);
+      });
+    }
     ref.listen(deliveryContextIdentityProvider, (previous, next) {
       if (previous?.subjectId != next?.subjectId) {
         _resetScope();
@@ -168,6 +211,7 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
               const SizedBox(height: AppSpacing.lg),
               _CurrentContextCard(
                 contextValue: selected,
+                slotUnavailable: state.isWindowUnavailable,
                 timeZone: options?.shopSlug == selected.shopSlug
                     ? options?.timeZone
                     : settings?.shopSlug == selected.shopSlug
@@ -385,6 +429,15 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
             final points = options.isEnabled(CheckoutFulfillmentMode.pickup)
                 ? options.pickupPoints
                 : const <CheckoutPickupPoint>[];
+            // Un punto può avere solo prenotazioni o aver esaurito i posti.
+            // La RPC include anche il ritiro in corso, fino alla fine della fascia.
+            final changed = state.isWindowUnavailable;
+            final available = {
+              for (final slot in options.slots)
+                if (slot.mode == CheckoutFulfillmentMode.pickup &&
+                    slot.endsAt.isAfter(options.serverTime))
+                  slot.pickupPointId,
+            };
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -394,52 +447,67 @@ class _DeliveryContextScreenState extends ConsumerState<DeliveryContextScreen> {
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 if (points.isEmpty)
-                  Text(l10n.deliveryContextTemporarilyUnavailable)
-                else
-                  ...points.map((point) {
-                    final select = FilledButton.tonal(
-                      onPressed: state.isMutating
-                          ? null
-                          : () => ref
-                                .read(
-                                  deliveryContextControllerProvider.notifier,
-                                )
-                                .selectPickup(pickupPointId: point.id),
-                      child: Text(
-                        state.context?.pickupPointId == point.id
-                            ? l10n.deliveryContextSelected
-                            : l10n.deliveryContextSelect,
-                      ),
-                    );
-                    final largeText =
-                        MediaQuery.textScalerOf(context).scale(14) >= 21;
-                    final details = ListTile(
-                      minVerticalPadding: AppSpacing.sm,
-                      leading: const Icon(Icons.storefront_outlined),
-                      title: Text(point.name),
-                      subtitle: Text(
-                        '${point.addressLine1}\n${point.commune}, ${point.region}',
-                      ),
-                      isThreeLine: true,
-                      trailing: largeText
-                          ? null
-                          : SizedBox(width: 116, child: select),
-                    );
-                    return Card(
-                      child: largeText
-                          ? Column(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                details,
-                                Padding(
-                                  padding: const EdgeInsets.all(AppSpacing.md),
-                                  child: select,
-                                ),
-                              ],
-                            )
-                          : details,
-                    );
-                  }),
+                  Text(l10n.deliveryContextTemporarilyUnavailable),
+                if (changed ||
+                    points.isEmpty ||
+                    points.any((p) => !available.contains(p.id)))
+                  TextButton.icon(
+                    onPressed: state.isMutating
+                        ? null
+                        : () => ref.invalidate(_pickupOptionsProvider),
+                    icon: const Icon(Icons.refresh),
+                    label: Text(l10n.checkoutRefreshSlots),
+                  ),
+                ...points.map((point) {
+                  final selectable = available.contains(point.id);
+                  final select = FilledButton.tonal(
+                    onPressed: state.isMutating
+                        ? null
+                        : () => ref
+                              .read(deliveryContextControllerProvider.notifier)
+                              .selectPickup(pickupPointId: point.id),
+                    child: Text(
+                      !changed &&
+                              state.context?.isCheckoutReady == true &&
+                              state.context?.pickupPointId == point.id
+                          ? l10n.deliveryContextSelected
+                          : l10n.deliveryContextSelect,
+                    ),
+                  );
+                  final stacked =
+                      !selectable ||
+                      MediaQuery.textScalerOf(context).scale(14) >= 21;
+                  final details = ListTile(
+                    minVerticalPadding: AppSpacing.sm,
+                    leading: const Icon(Icons.storefront_outlined),
+                    title: Text(point.name),
+                    subtitle: Text(
+                      '${point.addressLine1}\n${point.commune}, ${point.region}',
+                    ),
+                    isThreeLine: true,
+                    trailing: stacked
+                        ? null
+                        : SizedBox(width: 116, child: select),
+                  );
+                  return Card(
+                    child: stacked
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              details,
+                              Padding(
+                                padding: const EdgeInsets.all(AppSpacing.md),
+                                child: selectable
+                                    ? select
+                                    : Text(
+                                        l10n.deliveryContextTemporarilyUnavailable,
+                                      ),
+                              ),
+                            ],
+                          )
+                        : details,
+                  );
+                }),
               ],
             );
           },
@@ -721,30 +789,37 @@ String _accountFailureMessage(
 class _CurrentContextCard extends StatelessWidget {
   const _CurrentContextCard({
     required this.contextValue,
+    required this.slotUnavailable,
     required this.timeZone,
   });
 
   final String? timeZone;
 
   final CustomerDeliveryContext contextValue;
+  final bool slotUnavailable;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    final fee = contextValue.estimatedFeeClp;
+    final fee =
+        slotUnavailable || contextValue.mode == CustomerDeliveryMode.pickup
+        ? null
+        : contextValue.estimatedFeeClp;
     final slotStart = contextValue.earliestSlotStartsAt;
     final slotEnd = contextValue.earliestSlotEndsAt;
-    final status = switch (contextValue.serviceabilityStatus) {
-      DeliveryServiceabilityStatus.serviceable =>
-        l10n.deliveryContextServiceable,
-      DeliveryServiceabilityStatus.unsupported =>
-        l10n.deliveryContextUnsupported,
-      DeliveryServiceabilityStatus.invalid => l10n.deliveryContextInvalid,
-      DeliveryServiceabilityStatus.temporarilyUnavailable =>
-        l10n.deliveryContextTemporarilyUnavailable,
-    };
+    final status = slotUnavailable
+        ? l10n.checkoutSlotUnavailableError
+        : switch (contextValue.serviceabilityStatus) {
+            DeliveryServiceabilityStatus.serviceable =>
+              l10n.deliveryContextServiceable,
+            DeliveryServiceabilityStatus.unsupported =>
+              l10n.deliveryContextUnsupported,
+            DeliveryServiceabilityStatus.invalid => l10n.deliveryContextInvalid,
+            DeliveryServiceabilityStatus.temporarilyUnavailable =>
+              l10n.deliveryContextTemporarilyUnavailable,
+          };
     final formatter = ClpCurrencyFormatter();
-    final slot = slotStart == null || slotEnd == null
+    final slot = slotUnavailable || slotStart == null || slotEnd == null
         ? null
         : ShopDateTimeFormatter.window(
             context,
@@ -770,7 +845,7 @@ class _CurrentContextCard extends StatelessWidget {
               Row(
                 children: [
                   Icon(
-                    contextValue.isCheckoutReady
+                    !slotUnavailable && contextValue.isCheckoutReady
                         ? Icons.check_circle_outline
                         : Icons.info_outline,
                   ),

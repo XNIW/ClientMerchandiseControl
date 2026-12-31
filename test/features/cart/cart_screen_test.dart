@@ -1,6 +1,7 @@
 import 'package:client_merchandise_control/app/design_system/tokens/app_sizes.dart';
 import 'package:client_merchandise_control/app/router/app_routes.dart';
 import 'package:client_merchandise_control/app/theme/app_theme.dart';
+import 'package:client_merchandise_control/core/backend/backend_readiness_controller.dart';
 import 'package:client_merchandise_control/core/config/app_config.dart';
 import 'package:client_merchandise_control/features/account/application/customer_account_providers.dart';
 import 'package:client_merchandise_control/features/cart/application/cart_providers.dart';
@@ -22,6 +23,8 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../support/storefront_surface_fixtures.dart';
+
 const _publicationId = '50000000-0000-4000-8000-000000000001';
 
 void main() {
@@ -37,6 +40,7 @@ void main() {
     Locale locale = const Locale('es', 'CL'),
     ThemeMode themeMode = ThemeMode.light,
     TextScaler textScaler = TextScaler.noScaling,
+    DateTime? serverTime,
   }) {
     router = GoRouter(
       initialLocation: AppRoutes.cartLocation,
@@ -73,6 +77,14 @@ void main() {
       overrides: [
         storefrontCacheDatabaseProvider.overrideWithValue(database),
         appConfigProvider.overrideWithValue(_config()),
+        // Il riepilogo legge anche le impostazioni Home. Isolare entrambe
+        // le richieste dal dominio segnaposto anche nel runner nativo.
+        backendReadinessRepositoryProvider.overrideWithValue(
+          const Task054ReadyRepository(),
+        ),
+        storefrontRpcInvokerProvider.overrideWithValue(
+          Task054StorefrontRpcFixture(Task054StorefrontState.empty).call,
+        ),
         customerAccountIdentityProvider.overrideWithValue(null),
         guestCartStoreProvider.overrideWithValue(store),
         cartDeliveryContextStateProvider.overrideWithValue(
@@ -94,7 +106,7 @@ void main() {
               earliestSlotEndsAt: DateTime.utc(2026, 8, 3, 18),
               version: 0,
               selectedAt: DateTime.utc(2026, 8, 3, 12),
-              serverTime: DateTime.utc(2026, 8, 3, 12),
+              serverTime: serverTime ?? DateTime.utc(2026, 8, 3, 12),
             ),
           ),
         ),
@@ -114,6 +126,22 @@ void main() {
       ),
     );
   }
+
+  testWidgets('il carrello non annuncia una fascia già terminata', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      buildApp(
+        store: _FakeGuestCartStore(snapshot: _cartSnapshot(quantity: 2)),
+        serverTime: DateTime.utc(2026, 8, 3, 18),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = AppLocalizations.of(tester.element(find.byType(CartScreen)));
+    expect(find.text(l10n.checkoutSlotUnavailableError), findsOneWidget);
+    expect(find.textContaining(l10n.deliveryContextServiceable), findsNothing);
+    expect(find.text('Tienda Centro'), findsOneWidget);
+  });
 
   testWidgets('stato vuoto onesto raggiunge il catalogo', (tester) async {
     await tester.pumpWidget(buildApp(store: _FakeGuestCartStore()));

@@ -390,23 +390,33 @@ class _StoreContextCard extends StatelessWidget {
     final subtitle = delivery.authenticated && contextValue == null
         ? l10n.deliveryContextTitle
         : pickup
-        ? (contextValue?.pickupPointName ?? l10n.homeStoreContextFallback)
+        ? (contextValue?.pickupPointName ?? l10n.checkoutPickupPointTitle)
+        : contextValue != null && address == null
+        ? l10n.deliveryContextTitle
         : address == null
         ? (modes.isEmpty ? l10n.homeStoreContextFallback : modes.join(' · '))
         : '${address!.label} · ${address!.commune}';
-    final fee = contextValue?.estimatedFeeClp;
+    final fee = pickup ? null : contextValue?.estimatedFeeClp;
     final start = contextValue?.earliestSlotStartsAt;
     final end = contextValue?.earliestSlotEndsAt;
-    final detail = delivery.isFromCache
-        ? l10n.deliveryContextOffline
-        : start == null || end == null
-        ? fee == null
-              ? null
-              : l10n.deliveryContextEstimatedFee(
-                  ClpCurrencyFormatter().format(fee),
-                )
-        : '${ShopDateTimeFormatter.window(context, start, end, timeZone: settings?.shopSlug == contextValue?.shopSlug ? settings?.timeZone : null)}'
-              '${fee == null ? '' : ' · ${ClpCurrencyFormatter().format(fee)}'}';
+    final detail = switch (contextValue?.serviceabilityStatus) {
+      _ when delivery.isFromCache => l10n.deliveryContextOffline,
+      DeliveryServiceabilityStatus.unsupported =>
+        l10n.deliveryContextUnsupported,
+      DeliveryServiceabilityStatus.invalid => l10n.deliveryContextInvalid,
+      DeliveryServiceabilityStatus.temporarilyUnavailable =>
+        l10n.deliveryContextTemporarilyUnavailable,
+      DeliveryServiceabilityStatus.serviceable
+          when delivery.isWindowUnavailable =>
+        l10n.checkoutSlotUnavailableError,
+      DeliveryServiceabilityStatus.serviceable
+          when start != null && end != null =>
+        '${ShopDateTimeFormatter.window(context, start, end, timeZone: settings?.shopSlug == contextValue?.shopSlug ? settings?.timeZone : null)}'
+            '${fee == null ? '' : ' · ${ClpCurrencyFormatter().format(fee)}'}',
+      DeliveryServiceabilityStatus.serviceable =>
+        l10n.deliveryContextTemporarilyUnavailable,
+      null => null,
+    };
     final card = Card(
       margin: EdgeInsets.zero,
       child: Padding(
